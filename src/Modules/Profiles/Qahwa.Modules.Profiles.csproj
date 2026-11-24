@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="FluentValidation" Version="12.1.0" />
+    <ProjectReference Include="..\..\Qahwa.BuildingBlocks\Qahwa.BuildingBlocks.csproj" />
+    <ProjectReference Include="..\..\Qahwa.Infrastructure\Qahwa.Infrastructure.csproj" />
+  </ItemGroup>
+
+</Project>

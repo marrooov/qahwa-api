@@ -1,159 +1,104 @@
-# ☕ Qahwa (El Qahwa) — Backend API & Real-Time Multiplayer Engine
+# Qahwa API
 
-**Qahwa** is a social gaming and real-time communication backend built for the Qahwa Flutter mobile application. Inspired by Plato, Qahwa brings friends together in a virtual café atmosphere to chat, track live presence, compete in server-authoritative multiplayer games (**Chess** and **Dominoes**), and progress through global levels and competitive Elo ratings.
+Qahwa is a .NET 10 modular-monolith foundation for the Qahwa social gaming API. Phase 2 establishes the composition root, database contract, operational middleware, real-time host, and test harness; it does not implement product endpoints or game rules yet.
 
----
-
-## 🏗️ Architecture & Design Philosophy
-
-Qahwa is architected as a **Modular Monolith** using **ASP.NET Core 8**, designed for strict data consistency, low-latency real-time gameplay, zero Firebase/Nakama lock-in, and cost-efficient cloud hosting.
-
-### Key Architectural Highlights
-* **Modular Monolith Boundaries:** Cleanly separated domain modules (`Identity`, `Profiles`, `Social`, `Messaging`, `Presence`, `Notifications`, `Rooms`, `Chess`, `Domino`, `Progression`) communicating via strongly typed contracts and in-process domain events.
-* **Server-Authoritative Game Engines:** All Chess legal move validation (FEN/SAN/UCI), check/checkmate/draw detection, clock management, Domino shuffling, tile placement, and blocked-game resolution occur strictly on the server.
-* **Hidden-Information Security:** Domino game states are never broadcast raw; each player receives a tailored projection containing only their own hand, open board ends, and the opponent's remaining tile count.
-* **Single Multiplexed SignalR Hub (`/hubs/qahwa`):** Handles real-time chat, delivery/read receipts, multi-device presence, room lobbies, matchmaking notifications, and live game moves over a single authenticated WebSocket connection.
-* **Horizontal Scale Ready:** Uses in-memory state abstractions (`IPresenceTracker`, `IMatchmakingQueue`) on single-node deployments ($0–$5/mo) that seamlessly switch to a **Redis** backplane when scaling out to multiple instances.
-
----
-
-## 🛠️ Technology Stack
-
-| Layer | Technology | Purpose |
-| :--- | :--- | :--- |
-| **Runtime & Framework** | **ASP.NET Core 8 (.NET 8 LTS)** | High-throughput REST API & background workers |
-| **Real-Time Engine** | **ASP.NET Core SignalR** | Authenticated WebSockets, groups, presence & game state sync |
-| **Primary Database** | **PostgreSQL 16** | Strict ACID relational data + `JSONB` for game states |
-| **Data Access** | **EF Core 8 + Dapper** | Schema migrations, ACID transactions & fast read queries |
-| **Object Storage & CDN** | **Cloudflare R2** | Zero-egress profile avatar storage & global CDN delivery |
-| **Image Processing** | **SixLabors.ImageSharp** | Server-side validation, EXIF stripping & WebP resizing |
-| **Authentication & Security** | **JWT + SHA-256 Refresh Tokens + Argon2id** | Stateless access tokens, token rotation & reuse detection |
-| **Client Integration** | **Flutter (Dart)** | Compatible with `dio`, `signalr_netcore`, `flutter_secure_storage` |
-
----
-
-## 📁 Project Structure
+## Solution layout
 
 ```text
-qahwa-backend/
-├── docs/                           # Architecture, ERD, REST & SignalR specs
-├── src/
-│   ├── Qahwa.Api/                  # Entry point, Controllers, SignalR Hub, Middleware
-│   ├── Qahwa.SharedKernel/         # Base entities, Result<T>, Domain Events, Guards
-│   └── Modules/
-│       ├── Identity/               # Registration, Login, Argon2id, JWT, Token Rotation
-│       ├── Profiles/               # Player profiles, ImageSharp processing, R2 storage
-│       ├── Social/                 # Friendships, Friend Requests, Blocking policies
-│       ├── Messaging/              # 1:1 Conversations, Idempotent messages, Read receipts
-│       ├── Presence/               # Multi-device connection tracking (Online/InGame)
-│       ├── Notifications/          # Persistent activity feed & real-time alerts
-│       ├── Rooms/                  # Unified lobbies, Invites, Ready checks, Matchmaking
-│       ├── Chess/                  # Authoritative Chess engine, timers, draw offers
-│       ├── Domino/                 # Authoritative Double-Six Domino engine & projections
-│       └── Progression/            # Atomic match settlement, XP ledger, Levels & Elo
-└── tests/
-    ├── Qahwa.UnitTests/            # Chess/Domino rules, Elo & XP calculation tests
-    └── Qahwa.IntegrationTests/     # End-to-end API & SignalR hub tests (Testcontainers)
+src/
+  Qahwa.Api/             ASP.NET Core composition root, HTTP infrastructure, SignalR
+  Qahwa.BuildingBlocks/  Shared technical primitives only
+  Qahwa.Infrastructure/  EF Core mappings and SQL migration runner
+  Modules/               Identity, Profiles, Social, Messaging, Gaming, Progression
+tests/
+  Qahwa.UnitTests/          Unit coverage for shared/infrastructure behavior
+  Qahwa.IntegrationTests/   Disposable PostgreSQL 16 + WebApplicationFactory coverage
+  Qahwa.ArchitectureTests/  Module-boundary rules
+database/
+  init/01_schema.sql        Canonical fresh-database schema
+  migrations/               Ordered upgrade scripts and migration history support
 ```
 
----
+`Qahwa.Api` is the only composition root. Modules must not reference another module; `Qahwa.BuildingBlocks` contains no business entities or persistence. The architecture test project enforces these boundaries.
 
-## ✨ Core Features
+## Prerequisites
 
-### 🔐 Identity & Security
-* Registration, email OTP verification, login, logout, password change & reset.
-* **Argon2id** password hashing and signed short-lived **JWT** access tokens.
-* **Refresh Token Rotation** with family reuse detection (automatically revokes compromised device sessions).
-* Multi-session management and per-endpoint rate limiting.
+- .NET SDK 10.0.x
+- Docker Desktop for PostgreSQL and integration tests
+- Visual Studio 2026 (or newer) with the .NET 10 workload, or the .NET CLI
 
-### 👤 Profiles & Avatars
-* Default avatar fallback upon registration.
-* Secure upload pipeline: MIME/magic-byte validation $\rightarrow$ EXIF stripping $\rightarrow$ $256\times256$ WebP compression $\rightarrow$ Cloudflare R2 upload $\rightarrow$ old avatar cleanup.
-* URL versioning (`avatar_version`) for instant cache invalidation across Flutter clients.
+Open `Qahwa.slnx` in Visual Studio. The launch profiles serve HTTP at `http://localhost:5148` and HTTPS at `https://localhost:7100` (with HTTP also available at port 5148).
 
-### 🤝 Social & Real-Time Messaging
-* Case-insensitive username search (`pg_trgm`) and unique ID lookup.
-* Symmetric friendships, directed friend requests, and strict user blocking (automatically severs friendships, pending requests, chat access, and game invites).
-* Real-time 1:1 messaging with Unicode emoji support, client-generated `idempotency_key` deduplication, delivery acknowledgments, read receipts, unread counters, and cursor pagination.
+## Configuration
 
-### ♟️ Multiplayer Games & Progression
-* **Unified Room & Matchmaking System:** Private invite-code rooms, public lobbies, and rating-aware matchmaking queue with expanding Elo search windows.
-* **Online Chess:** Server-validated moves, FEN/SAN history, check/checkmate/stalemate/draw detection, resignation, draw offers, clocks, and 30-second disconnect grace periods.
-* **Online Dominoes (Double-Six):** Server-side shuffling, private hand projection, valid move detection, pass/blocked-game resolution, and extensible rule sets (`IDominoRuleSet`).
-* **Progression & Ratings:** Separate **Global Player Level** (driven by an immutable `xp_transactions` ledger) and game-specific **Competitive Elo Ratings** for Chess and Dominoes, settled atomically inside a single database transaction upon match completion.
+The application connection-string contract is `ConnectionStrings:Qahwa`, supplied as the environment variable `ConnectionStrings__Qahwa`.
 
----
+Docker Compose reads `.env` for its own interpolation only; it does **not** configure `dotnet run`. Copy `.env.example` to `.env` for Compose, then use User Secrets or an explicit environment variable for the API:
 
-## 🚀 Getting Started (Local Development)
-
-### Prerequisites
-* [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)
-* [PostgreSQL 16+](https://www.postgresql.org/) (or Docker Desktop)
-* Cloudflare R2 bucket credentials (or MinIO for local S3-compatible testing)
-
-### 1. Clone the Repository
-```bash
-git clone https://github.com/your-username/qahwa-backend.git
-cd qahwa-backend
-```
-
-### 2. Configure Environment Variables
-Copy the example configuration file and populate your local secrets:
-```bash
-cp src/Qahwa.Api/appsettings.Development.example.json src/Qahwa.Api/appsettings.Development.json
-```
-
-Required settings in `appsettings.Development.json`:
-```json
-{
-  "ConnectionStrings": {
-    "DefaultConnection": "Host=localhost;Port=5432;Database=qahwa_dev;Username=postgres;Password=your_password"
-  },
-  "Jwt": {
-    "Issuer": "https://api.qahwa.app",
-    "Audience": "qahwa-flutter-client",
-    "SecretKey": "REPLACE_WITH_A_SECURE_64_CHAR_RANDOM_SECRET_KEY",
-    "AccessTokenMinutes": 15,
-    "RefreshTokenDays": 30
-  },
-  "Storage": {
-    "Provider": "CloudflareR2",
-    "AccountId": "your_r2_account_id",
-    "AccessKey": "your_r2_access_key",
-    "SecretKey": "your_r2_secret_key",
-    "BucketName": "qahwa-avatars",
-    "PublicCdnBaseUrl": "https://cdn.qahwa.app"
-  }
-}
-```
-
-### 3. Apply Database Migrations
-```bash
-dotnet ef database update \
-  --project src/Qahwa.Api \
-  --startup-project src/Qahwa.Api
-```
-
-### 4. Run the API & SignalR Server
-```bash
+```powershell
+Copy-Item .env.example .env
+docker compose up -d postgres
+dotnet user-secrets --project src/Qahwa.Api set "ConnectionStrings:Qahwa" "Host=localhost;Port=5433;Database=qahwa;Username=qahwa_app;Password=<your-app-password>"
 dotnet run --project src/Qahwa.Api
 ```
-* **Swagger UI (Development):** `http://localhost:5000/swagger`
-* **SignalR Hub Endpoint:** `ws://localhost:5000/hubs/qahwa`
 
----
+`.env` is ignored. `.env.example` contains local-development placeholders only. Never use the bootstrap database role from application configuration.
 
-## 🗺️ Development Roadmap
+Optional JWT settings are `Jwt:Issuer`, `Jwt:Audience`, and `Jwt:SigningKey` (`Jwt__Issuer`, `Jwt__Audience`, and `Jwt__SigningKey` in environment variables). If any JWT settings are provided, startup validates the complete set and signing-key length. CORS is configured with `Cors:AllowedOrigins`; native Flutter clients are not treated as browser origins.
 
-* [x] **Phase 1: Requirements & Architecture** — Tech stack evaluation, Modular Monolith design, game rules & hosting plan.
-* [x] **Phase 2: Database Design** — Complete PostgreSQL 16 schema, ERD, indexes, constraints & ACID transaction boundaries.
-* [ ] **Phase 3: API & Real-Time Contracts** — REST endpoint specs, JSON payloads & SignalR event definitions.
-* [ ] **Phase 4: Incremental Implementation** — Identity, Profiles/R2, Social, Chat, Presence, Rooms, Chess, Dominoes, Matchmaking & Progression.
-* [ ] **Phase 5: Testing & Deployment** — Unit/Integration tests, load verification & Docker deployment.
+## Database lifecycle
 
----
+`database/init/01_schema.sql` is the canonical script for a fresh PostgreSQL 16 database. EF Core maps the schema but does not generate or apply migrations.
 
-## 🔒 Security Policy
-* Clients are **never** trusted for user identity, match outcomes, move legality, XP gains, or rating adjustments.
-* All SQL queries are parameterized via EF Core / Dapper.
-* Immutable ledger tables (`match_results`, `xp_transactions`) are protected against modification at both the application and PostgreSQL trigger levels.
+For an existing database, add immutable ordered scripts under `database/migrations/`; `qahwa_schema_migrations` records their version and checksum. The migration runner is deliberately separate from initialization. Do not delete or reuse database volumes when testing.
+
+## API surface
+
+- `GET /health/live` checks process liveness without PostgreSQL.
+- `GET /health/ready` performs an inexpensive connectivity check without leaking database details.
+- OpenAPI JSON is generated in Development at `/openapi/v1.json`; Swagger UI is at `/swagger`.
+- SignalR is hosted at `/hubs/qahwa` and requires authentication.
+
+The pipeline uses centralized ProblemDetails, SQLSTATE-safe constraint mapping, configured forwarded headers, authentication before authorization, and separate anonymous/authenticated rate-limit policies.
+
+## Identity vertical slice
+
+The Identity module exposes these endpoints:
+
+- `POST /api/auth/register` — creates a user plus offline presence, level-1 statistics, and Chess/Domino ratings atomically.
+- `POST /api/auth/login` — accepts a username or email and returns a JWT/opaque refresh-token pair.
+- `POST /api/auth/refresh` — rotates a refresh token. Reusing a rotated or revoked token revokes its entire session.
+- `POST /api/auth/logout`, `GET /api/auth/me`, `GET /api/auth/sessions`, and `DELETE /api/auth/sessions/{id}` require a valid JWT. Session deletion deliberately returns 404 for another user’s session.
+
+Passwords use Argon2id PHC strings with a new 16-byte salt per password, 64 MiB memory, 3 iterations, 2 parallel lanes, and a 32-byte derived key. Refresh tokens are random 48-byte Base64Url values; only their lowercase SHA-256 digest is persisted. JWTs contain `sub`, `username`, `sid`, `jti`, `iat`, and `exp`, with zero clock skew.
+
+```powershell
+$body = @{ username='qahwa_user'; email='user@example.test'; password='CorrectHorseBatteryStaple!' } | ConvertTo-Json
+Invoke-RestMethod http://localhost:5148/api/auth/register -Method Post -ContentType application/json -Body $body
+$login = Invoke-RestMethod http://localhost:5148/api/auth/login -Method Post -ContentType application/json -Body (@{ identifier='qahwa_user'; password='CorrectHorseBatteryStaple!' } | ConvertTo-Json)
+Invoke-RestMethod http://localhost:5148/api/auth/me -Headers @{ Authorization = "Bearer $($login.accessToken)" }
+$next = Invoke-RestMethod http://localhost:5148/api/auth/refresh -Method Post -ContentType application/json -Body (@{ refreshToken=$login.refreshToken } | ConvertTo-Json)
+Invoke-RestMethod http://localhost:5148/api/auth/logout -Method Post -Headers @{ Authorization = "Bearer $($next.accessToken)" }
+```
+
+SignalR connections at `/hubs/qahwa?access_token=<jwt>` validate the session ID, write `user_connections`, and update the `user_presence` projection. On the final disconnect, the connection row is removed and presence is returned to offline.
+
+## Build and test
+
+```powershell
+dotnet restore Qahwa.slnx
+dotnet build Qahwa.slnx --no-restore
+dotnet test Qahwa.slnx --no-build
+```
+
+Integration tests start a fresh disposable `postgres:16` Testcontainers instance and load `database/init/01_schema.sql`; they never target the Compose development volume. Docker must be running for that test project.
+
+Run the SQL verification scripts only against a disposable database:
+
+```powershell
+./database/verify/Compare-SpecSql.ps1
+```
+
+## Phase 2 scope remaining
+
+Business use cases (registration, login, profile workflows, social, messaging, room management, chess rules, and progression settlement) are added inside their module projects in future phases. Domino and notifications do not yet have independent module projects.
