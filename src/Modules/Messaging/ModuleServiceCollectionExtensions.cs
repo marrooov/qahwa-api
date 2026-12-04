@@ -1,3 +1,4 @@
+using FluentValidation;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Qahwa.Modules.Messaging;
@@ -10,7 +11,10 @@ public static class ModuleServiceCollectionExtensions
 {
     public static IServiceCollection AddMessagingModule(this IServiceCollection services)
     {
-        // Feature services are registered here as the module is implemented.
+        services.AddScoped<MessagingService>();
+        services.AddScoped<IValidator<CreateDirectConversationRequest>, CreateDirectConversationRequestValidator>();
+        services.AddScoped<IValidator<SendMessageRequest>, SendMessageRequestValidator>();
+        services.AddScoped<IValidator<MarkReadRequest>, MarkReadRequestValidator>();
         return services;
     }
 }

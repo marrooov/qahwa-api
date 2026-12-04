@@ -8,6 +8,8 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="FluentValidation" Version="12.1.0" />
     <ProjectReference Include="..\..\Qahwa.BuildingBlocks\Qahwa.BuildingBlocks.csproj" />
     <ProjectReference Include="..\..\Qahwa.Infrastructure\Qahwa.Infrastructure.csproj" />
   </ItemGroup>

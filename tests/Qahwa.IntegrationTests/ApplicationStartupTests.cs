@@ -27,6 +27,8 @@ public sealed class QahwaApiFactory : WebApplicationFactory<Program>
         builder.UseSetting("Jwt:Audience", "qahwa-test-clients");
         builder.UseSetting("Jwt:SigningKey", new string('t', 48));
         builder.UseSetting("Environment", "Development");
+        // Tests drive MatchService.SweepAsync explicitly; the periodic worker would race them.
+        builder.UseSetting("Gaming:CleanupWorkerEnabled", "false");
     }
 
     /// <summary>Creates a scope for direct DbContext access.</summary>
@@ -112,7 +114,9 @@ public class ApplicationStartupTests : IDisposable
         var db = scope.ServiceProvider.GetRequiredService<QahwaDbContext>();
 
         Assert.True(await db.Database.CanConnectAsync());
-        Assert.Equal(0, await db.Users.CountAsync());
+        // Shared disposable container: assert the seeded schema is visible through EF rather
+        // than assuming an empty table (other tests in this collection create users).
+        Assert.Equal(20, await db.LevelDefinitions.CountAsync());
     }
 
     [Fact]
@@ -127,8 +131,9 @@ public class ApplicationStartupTests : IDisposable
     public void Authentication_and_authorization_are_registered()
     {
         // Not silently omitted: both middleware are in the pipeline (WS4).
-        Assert.NotNull(_factory.Services.GetRequiredService<IAuthenticationService>());
-        Assert.NotNull(_factory.Services.GetRequiredService<Microsoft.AspNetCore.Authorization.IAuthorizationService>());
+        using var scope = _factory.CreateScope();
+        Assert.NotNull(scope.ServiceProvider.GetRequiredService<IAuthenticationService>());
+        Assert.NotNull(scope.ServiceProvider.GetRequiredService<Microsoft.AspNetCore.Authorization.IAuthorizationService>());
     }
 
     [Fact]

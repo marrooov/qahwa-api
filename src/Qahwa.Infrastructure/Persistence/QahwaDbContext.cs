@@ -41,6 +41,7 @@ public class QahwaDbContext : DbContext
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
+        modelBuilder.HasDefaultSchema("qahwa");
         ConfigureIdentity(modelBuilder);
         ConfigurePresence(modelBuilder);
         ConfigureSocial(modelBuilder);
@@ -218,11 +219,11 @@ public class QahwaDbContext : DbContext
             e.Property(c => c.ConnectedAt).IsRequired().HasColumnType("timestamp with time zone");
             e.HasIndex(c => c.UserId).HasDatabaseName("ix_user_connections_user_id");
             e.HasOne(c => c.User).WithMany().HasForeignKey(c => c.UserId)
-                .OnDelete(DeleteBehavior.Cascade).HasConstraintName("fk_user_connections_user_id");
+                .OnDelete(DeleteBehavior.Cascade).HasConstraintName("user_connections_user_id_fkey");
             e.HasOne(c => c.Session).WithMany().HasForeignKey(c => c.SessionId)
-                .OnDelete(DeleteBehavior.SetNull).HasConstraintName("fk_user_connections_session_id");
+                .OnDelete(DeleteBehavior.SetNull).HasConstraintName("user_connections_session_id_fkey");
             e.HasOne(c => c.ActiveRoom).WithMany().HasForeignKey(c => c.ActiveRoomId)
-                .OnDelete(DeleteBehavior.SetNull).HasConstraintName("fk_user_connections_active_room_id");
+                .OnDelete(DeleteBehavior.SetNull).HasConstraintName("fk_user_connections_active_room");
         });
     }
 
@@ -233,9 +234,12 @@ public class QahwaDbContext : DbContext
             e.ToTable("conversations");
             e.HasKey(c => c.Id);
             e.Property(c => c.Id).ValueGeneratedNever();
-            e.Property(c => c.Type).IsRequired().HasConversion<short>().HasColumnType("smallint");
+            e.Property(c => c.ConversationType).IsRequired().HasConversion<short>().HasColumnType("smallint");
+            e.Property(c => c.DirectPairKey).HasColumnType("text");
+            e.Property(c => c.LastMessageId);
+            e.Property(c => c.LastMessageAt).IsRequired().HasColumnType("timestamp with time zone");
             e.Property(c => c.CreatedAt).IsRequired().HasColumnType("timestamp with time zone");
-            e.Property(c => c.UpdatedAt).IsRequired().HasColumnType("timestamp with time zone");
+            e.HasIndex(c => c.DirectPairKey).IsUnique().HasDatabaseName("uq_conversations_direct_pair");
         });
 
         mb.Entity<ConversationParticipant>(e =>
@@ -244,10 +248,11 @@ public class QahwaDbContext : DbContext
             e.HasKey(p => new { p.ConversationId, p.UserId });
             e.Property(p => p.ConversationId).ValueGeneratedNever();
             e.Property(p => p.UserId).ValueGeneratedNever();
-            e.Property(p => p.JoinedAt).IsRequired().HasColumnType("timestamp with time zone");
+            e.Property(p => p.LastReadMessageId);
             e.Property(p => p.LastReadAt).HasColumnType("timestamp with time zone");
-            e.Property(p => p.Muted).IsRequired();
-            e.HasIndex(p => p.UserId).HasDatabaseName("ix_conversation_participants_user_id");
+            e.Property(p => p.UnreadCount).IsRequired();
+            e.Property(p => p.JoinedAt).IsRequired().HasColumnType("timestamp with time zone");
+            e.HasIndex(p => p.UserId).HasDatabaseName("ix_conv_participants_user_id");
             e.HasOne(p => p.Conversation).WithMany(c => c.Participants).HasForeignKey(p => p.ConversationId)
                 .OnDelete(DeleteBehavior.Cascade).HasConstraintName("fk_conversation_participants_conversation_id");
             e.HasOne(p => p.User).WithMany().HasForeignKey(p => p.UserId)
@@ -261,14 +266,16 @@ public class QahwaDbContext : DbContext
             e.Property(m => m.Id).ValueGeneratedNever();
             e.Property(m => m.ConversationId).IsRequired();
             e.Property(m => m.SenderId).IsRequired();
-            e.Property(m => m.ClientMessageId).IsRequired();
-            e.Property(m => m.Type).IsRequired().HasConversion<short>().HasColumnType("smallint");
-            e.Property(m => m.Body).IsRequired().HasMaxLength(4000).HasColumnType("character varying(4000)");
+            e.Property(m => m.IdempotencyKey).IsRequired();
+            e.Property(m => m.MessageType).IsRequired().HasConversion<short>().HasColumnType("smallint");
+            e.Property(m => m.Content).IsRequired().HasColumnType("text");
+            e.Property(m => m.Metadata).HasColumnType("jsonb");
+            e.Property(m => m.DeliveredAt).HasColumnType("timestamp with time zone");
+            e.Property(m => m.ReadAt).HasColumnType("timestamp with time zone");
+            e.Property(m => m.DeletedForEveryoneAt).HasColumnType("timestamp with time zone");
             e.Property(m => m.CreatedAt).IsRequired().HasColumnType("timestamp with time zone");
-            e.Property(m => m.EditedAt).HasColumnType("timestamp with time zone");
-            e.Property(m => m.DeletedAt).HasColumnType("timestamp with time zone");
-            e.HasIndex(m => new { m.ConversationId, m.CreatedAt }).HasDatabaseName("ix_messages_conversation_created_at");
-            e.HasIndex(m => m.ClientMessageId).IsUnique().HasDatabaseName("uq_messages_client_message_id");
+            e.HasIndex(m => new { m.SenderId, m.IdempotencyKey }).IsUnique().HasDatabaseName("ux_messages_sender_idempotency");
+            e.HasIndex(m => new { m.ConversationId, m.Id }).IsUnique().HasDatabaseName("ux_messages_conv_id");
             e.HasOne(m => m.Conversation).WithMany().HasForeignKey(m => m.ConversationId)
                 .OnDelete(DeleteBehavior.Cascade).HasConstraintName("fk_messages_conversation_id");
             e.HasOne(m => m.Sender).WithMany().HasForeignKey(m => m.SenderId)
@@ -281,8 +288,7 @@ public class QahwaDbContext : DbContext
             e.HasKey(h => new { h.MessageId, h.UserId });
             e.Property(h => h.MessageId).ValueGeneratedNever();
             e.Property(h => h.UserId).ValueGeneratedNever();
-            e.Property(h => h.HiddenAt).IsRequired().HasColumnType("timestamp with time zone");
-            e.HasIndex(h => h.UserId).HasDatabaseName("ix_message_hidden_for_user_id");
+            e.HasIndex(h => h.UserId).HasDatabaseName("ix_message_hidden_for_user");
             e.HasOne(h => h.Message).WithMany().HasForeignKey(h => h.MessageId)
                 .OnDelete(DeleteBehavior.Cascade).HasConstraintName("fk_message_hidden_for_message_id");
             e.HasOne(h => h.User).WithMany().HasForeignKey(h => h.UserId)
@@ -296,15 +302,17 @@ public class QahwaDbContext : DbContext
             e.Property(n => n.Id).ValueGeneratedNever();
             e.Property(n => n.UserId).IsRequired();
             e.Property(n => n.Type).IsRequired().HasConversion<short>().HasColumnType("smallint");
-            e.Property(n => n.Title).IsRequired().HasMaxLength(255).HasColumnType("character varying(255)");
-            e.Property(n => n.Body).HasMaxLength(1000).HasColumnType("character varying(1000)");
-            e.Property(n => n.PayloadJson).HasColumnType("jsonb");
+            e.Property(n => n.ActorId);
+            e.Property(n => n.Payload).IsRequired().HasColumnType("jsonb");
+            e.Property(n => n.IsRead).IsRequired();
             e.Property(n => n.ReadAt).HasColumnType("timestamp with time zone");
             e.Property(n => n.CreatedAt).IsRequired().HasColumnType("timestamp with time zone");
-            e.HasIndex(n => new { n.UserId, n.CreatedAt }).HasDatabaseName("ix_notifications_user_created_at");
-            e.HasIndex(n => new { n.UserId, n.ReadAt }).HasDatabaseName("ix_notifications_user_read_at");
+            e.HasIndex(n => new { n.UserId, n.CreatedAt }).HasDatabaseName("ix_notifications_user_all");
+            e.HasIndex(n => new { n.UserId, n.CreatedAt }).HasDatabaseName("ix_notifications_user_unread")
+                .HasFilter("is_read = false");
+            e.HasIndex(n => n.ActorId).HasDatabaseName("ix_notifications_actor");
             e.HasOne(n => n.User).WithMany().HasForeignKey(n => n.UserId)
-                .OnDelete(DeleteBehavior.Cascade).HasConstraintName("fk_notifications_user_id");
+                .OnDelete(DeleteBehavior.Cascade).HasConstraintName("notifications_user_id_fkey");
         });
     }
 
@@ -315,20 +323,23 @@ public class QahwaDbContext : DbContext
             e.ToTable("game_rooms");
             e.HasKey(r => r.Id);
             e.Property(r => r.Id).ValueGeneratedNever();
-            e.Property(r => r.CreatorId).IsRequired();
+            e.Property(r => r.RoomCode).IsRequired().HasColumnType("text");
             e.Property(r => r.GameType).IsRequired().HasConversion<short>().HasColumnType("smallint");
-            e.Property(r => r.Name).HasMaxLength(100).HasColumnType("character varying(100)");
             e.Property(r => r.Visibility).IsRequired().HasConversion<short>().HasColumnType("smallint");
             e.Property(r => r.Status).IsRequired().HasConversion<short>().HasColumnType("smallint");
+            e.Property(r => r.HostUserId).IsRequired();
             e.Property(r => r.MaxPlayers).IsRequired().HasColumnType("smallint");
-            e.Property(r => r.SettingsJson).HasColumnType("jsonb");
-            e.Property(r => r.ExpiresAt).HasColumnType("timestamp with time zone");
+            e.Property(r => r.Settings).IsRequired().HasColumnType("jsonb");
+            e.Property(r => r.ExpiresAt).IsRequired().HasColumnType("timestamp with time zone");
             e.Property(r => r.CreatedAt).IsRequired().HasColumnType("timestamp with time zone");
-            e.Property(r => r.UpdatedAt).IsRequired().HasColumnType("timestamp with time zone");
-            e.HasIndex(r => new { r.GameType, r.Visibility, r.Status }).HasDatabaseName("ix_game_rooms_type_visibility_status");
-            e.HasIndex(r => r.CreatorId).HasDatabaseName("ix_game_rooms_creator_id");
-            e.HasOne(r => r.Creator).WithMany().HasForeignKey(r => r.CreatorId)
-                .OnDelete(DeleteBehavior.Restrict).HasConstraintName("fk_game_rooms_creator_id");
+            e.HasIndex(r => r.RoomCode).IsUnique().HasDatabaseName("uq_game_rooms_room_code");
+            e.HasIndex(r => new { r.GameType, r.CreatedAt }).HasDatabaseName("ix_game_rooms_public_waiting")
+                .HasFilter("visibility = 1 AND status = 0");
+            e.HasIndex(r => r.HostUserId).HasDatabaseName("ix_game_rooms_host_user");
+            e.HasIndex(r => r.ExpiresAt).HasDatabaseName("ix_game_rooms_expires")
+                .HasFilter("status IN (0, 1, 2)");
+            e.HasOne(r => r.HostUser).WithMany().HasForeignKey(r => r.HostUserId)
+                .OnDelete(DeleteBehavior.Restrict).HasConstraintName("game_rooms_host_user_id_fkey");
         });
 
         mb.Entity<RoomParticipant>(e =>
@@ -337,15 +348,15 @@ public class QahwaDbContext : DbContext
             e.HasKey(p => new { p.RoomId, p.UserId });
             e.Property(p => p.RoomId).ValueGeneratedNever();
             e.Property(p => p.UserId).ValueGeneratedNever();
-            e.Property(p => p.SeatNumber).IsRequired().HasColumnType("smallint");
-            e.Property(p => p.Team).HasColumnType("smallint");
-            e.Property(p => p.Ready).IsRequired();
+            e.Property(p => p.SeatIndex).IsRequired().HasColumnType("smallint");
+            e.Property(p => p.IsReady).IsRequired();
             e.Property(p => p.JoinedAt).IsRequired().HasColumnType("timestamp with time zone");
-            e.HasIndex(p => p.UserId).HasDatabaseName("ix_room_participants_user_id");
+            e.HasIndex(p => new { p.RoomId, p.SeatIndex }).IsUnique().HasDatabaseName("uq_room_participants_seat");
+            e.HasIndex(p => p.UserId).HasDatabaseName("ix_room_participants_user");
             e.HasOne(p => p.Room).WithMany(r => r.Participants).HasForeignKey(p => p.RoomId)
-                .OnDelete(DeleteBehavior.Cascade).HasConstraintName("fk_room_participants_room_id");
+                .OnDelete(DeleteBehavior.Cascade).HasConstraintName("room_participants_room_id_fkey");
             e.HasOne(p => p.User).WithMany().HasForeignKey(p => p.UserId)
-                .OnDelete(DeleteBehavior.Cascade).HasConstraintName("fk_room_participants_user_id");
+                .OnDelete(DeleteBehavior.Cascade).HasConstraintName("room_participants_user_id_fkey");
         });
 
         mb.Entity<GameMatch>(e =>
@@ -355,21 +366,26 @@ public class QahwaDbContext : DbContext
             e.Property(m => m.Id).ValueGeneratedNever();
             e.Property(m => m.RoomId).IsRequired();
             e.Property(m => m.GameType).IsRequired().HasConversion<short>().HasColumnType("smallint");
+            e.Property(m => m.PlayerOneId).IsRequired();
+            e.Property(m => m.PlayerTwoId).IsRequired();
             e.Property(m => m.Status).IsRequired().HasConversion<short>().HasColumnType("smallint");
-            e.Property(m => m.TerminationReason).HasConversion<short>().HasColumnType("smallint");
+            e.Property(m => m.CurrentTurnUserId);
+            e.Property(m => m.MoveCount).IsRequired();
+            e.Property(m => m.IsSettled).IsRequired();
             e.Property(m => m.StartedAt).IsRequired().HasColumnType("timestamp with time zone");
             e.Property(m => m.EndedAt).HasColumnType("timestamp with time zone");
-            e.HasIndex(m => new { m.RoomId, m.Status }).HasDatabaseName("ix_game_matches_room_status");
-            e.HasIndex(m => new { m.GameType, m.Status }).HasDatabaseName("ix_game_matches_type_status");
-            e.HasIndex(m => m.WinnerId).HasDatabaseName("ix_game_matches_winner_id");
+            e.HasIndex(m => m.RoomId).HasDatabaseName("ix_game_matches_room_id");
+            e.HasIndex(m => new { m.PlayerOneId, m.StartedAt }).HasDatabaseName("ix_game_matches_p1_started");
+            e.HasIndex(m => new { m.PlayerTwoId, m.StartedAt }).HasDatabaseName("ix_game_matches_p2_started");
+            e.HasIndex(m => m.CurrentTurnUserId).HasDatabaseName("ix_game_matches_current_turn");
             e.HasOne(m => m.Room).WithMany().HasForeignKey(m => m.RoomId)
-                .OnDelete(DeleteBehavior.Cascade).HasConstraintName("fk_game_matches_room_id");
-            e.HasOne(m => m.Winner).WithMany().HasForeignKey(m => m.WinnerId)
-                .OnDelete(DeleteBehavior.SetNull).HasConstraintName("fk_game_matches_winner_id");
-            e.HasOne(m => m.WhitePlayer).WithMany().HasForeignKey(m => m.WhitePlayerId)
-                .OnDelete(DeleteBehavior.SetNull).HasConstraintName("fk_game_matches_white_player_id");
-            e.HasOne(m => m.BlackPlayer).WithMany().HasForeignKey(m => m.BlackPlayerId)
-                .OnDelete(DeleteBehavior.SetNull).HasConstraintName("fk_game_matches_black_player_id");
+                .OnDelete(DeleteBehavior.Restrict).HasConstraintName("game_matches_room_id_fkey");
+            e.HasOne(m => m.PlayerOne).WithMany().HasForeignKey(m => m.PlayerOneId)
+                .OnDelete(DeleteBehavior.Restrict).HasConstraintName("game_matches_player_one_id_fkey");
+            e.HasOne(m => m.PlayerTwo).WithMany().HasForeignKey(m => m.PlayerTwoId)
+                .OnDelete(DeleteBehavior.Restrict).HasConstraintName("game_matches_player_two_id_fkey");
+            e.HasOne(m => m.CurrentTurnUser).WithMany().HasForeignKey(m => m.CurrentTurnUserId)
+                .OnDelete(DeleteBehavior.Restrict).HasConstraintName("game_matches_current_turn_user_id_fkey");
         });
 
         mb.Entity<ChessGameState>(e =>
@@ -377,14 +393,17 @@ public class QahwaDbContext : DbContext
             e.ToTable("chess_game_states");
             e.HasKey(s => s.MatchId);
             e.Property(s => s.MatchId).ValueGeneratedNever();
-            e.Property(s => s.FenString).IsRequired().HasMaxLength(80).HasColumnType("character varying(80)");
-            e.Property(s => s.MoveCount).IsRequired().HasColumnType("smallint");
-            e.Property(s => s.CurrentTurn).IsRequired().HasMaxLength(5).HasColumnType("character varying(5)");
-            e.Property(s => s.ClockJson).HasColumnType("jsonb");
-            e.Property(s => s.StateHash).HasMaxLength(64).HasColumnType("character varying(64)");
-            e.Property(s => s.UpdatedAt).IsRequired().HasColumnType("timestamp with time zone");
+            e.Property(s => s.CurrentFen).IsRequired().HasColumnType("text");
+            e.Property(s => s.WhiteTimeRemainingMs).IsRequired();
+            e.Property(s => s.BlackTimeRemainingMs).IsRequired();
+            e.Property(s => s.LastMoveAt).IsRequired().HasColumnType("timestamp with time zone");
+            e.Property(s => s.DrawOfferedByUserId);
+            e.Property(s => s.IsCheck).IsRequired();
+            e.HasIndex(s => s.DrawOfferedByUserId).HasDatabaseName("ix_chess_draw_offered_by");
             e.HasOne(s => s.Match).WithOne().HasForeignKey<ChessGameState>(s => s.MatchId)
-                .OnDelete(DeleteBehavior.Cascade).HasConstraintName("fk_chess_game_states_match_id");
+                .OnDelete(DeleteBehavior.Cascade).HasConstraintName("chess_game_states_match_id_fkey");
+            e.HasOne(s => s.DrawOfferedByUser).WithMany().HasForeignKey(s => s.DrawOfferedByUserId)
+                .OnDelete(DeleteBehavior.Restrict).HasConstraintName("chess_game_states_draw_offered_by_user_id_fkey");
         });
 
         mb.Entity<DominoGameState>(e =>
@@ -392,14 +411,16 @@ public class QahwaDbContext : DbContext
             e.ToTable("domino_game_states");
             e.HasKey(s => s.MatchId);
             e.Property(s => s.MatchId).ValueGeneratedNever();
-            e.Property(s => s.BoneyardJson).HasColumnType("jsonb");
-            e.Property(s => s.PlayerHandsJson).HasColumnType("jsonb");
-            e.Property(s => s.BoardJson).HasColumnType("jsonb");
-            e.Property(s => s.CurrentTurn).HasMaxLength(5).HasColumnType("character varying(5)");
-            e.Property(s => s.MoveCount).IsRequired().HasColumnType("smallint");
-            e.Property(s => s.UpdatedAt).IsRequired().HasColumnType("timestamp with time zone");
+            e.Property(s => s.RuleSet).IsRequired().HasColumnType("text");
+            e.Property(s => s.PlayerOneHand).IsRequired().HasColumnType("jsonb");
+            e.Property(s => s.PlayerTwoHand).IsRequired().HasColumnType("jsonb");
+            e.Property(s => s.Boneyard).IsRequired().HasColumnType("jsonb");
+            e.Property(s => s.BoardChain).IsRequired().HasColumnType("jsonb");
+            e.Property(s => s.LeftOpenEnd).HasColumnType("smallint");
+            e.Property(s => s.RightOpenEnd).HasColumnType("smallint");
+            e.Property(s => s.ConsecutivePasses).IsRequired().HasColumnType("smallint");
             e.HasOne(s => s.Match).WithOne().HasForeignKey<DominoGameState>(s => s.MatchId)
-                .OnDelete(DeleteBehavior.Cascade).HasConstraintName("fk_domino_game_states_match_id");
+                .OnDelete(DeleteBehavior.Cascade).HasConstraintName("domino_game_states_match_id_fkey");
         });
 
         mb.Entity<MatchMove>(e =>
@@ -408,17 +429,17 @@ public class QahwaDbContext : DbContext
             e.HasKey(m => m.Id);
             e.Property(m => m.Id).ValueGeneratedNever();
             e.Property(m => m.MatchId).IsRequired();
+            e.Property(m => m.MoveNumber).IsRequired();
             e.Property(m => m.PlayerId).IsRequired();
-            e.Property(m => m.MoveNumber).IsRequired().HasColumnType("smallint");
-            e.Property(m => m.PlayerAction).IsRequired().HasConversion<short>().HasColumnType("smallint");
-            e.Property(m => m.MoveDataJson).HasColumnType("jsonb");
-            e.Property(m => m.CreatedAt).IsRequired().HasColumnType("timestamp with time zone");
-            e.HasIndex(m => new { m.MatchId, m.MoveNumber }).IsUnique().HasDatabaseName("uq_match_moves_match_move_number");
-            e.HasIndex(m => m.PlayerId).HasDatabaseName("ix_match_moves_player_id");
+            e.Property(m => m.MoveNotation).IsRequired().HasColumnType("text");
+            e.Property(m => m.StateSnapshot).HasColumnType("text");
+            e.Property(m => m.PlayedAt).IsRequired().HasColumnType("timestamp with time zone");
+            e.HasIndex(m => new { m.MatchId, m.MoveNumber }).IsUnique().HasDatabaseName("uq_match_moves_number");
+            e.HasIndex(m => m.PlayerId).HasDatabaseName("ix_match_moves_player");
             e.HasOne(m => m.Match).WithMany().HasForeignKey(m => m.MatchId)
-                .OnDelete(DeleteBehavior.Cascade).HasConstraintName("fk_match_moves_match_id");
+                .OnDelete(DeleteBehavior.Cascade).HasConstraintName("match_moves_match_id_fkey");
             e.HasOne(m => m.Player).WithMany().HasForeignKey(m => m.PlayerId)
-                .OnDelete(DeleteBehavior.Restrict).HasConstraintName("fk_match_moves_player_id");
+                .OnDelete(DeleteBehavior.Restrict).HasConstraintName("match_moves_player_id_fkey");
         });
 
         mb.Entity<MatchResult>(e =>
@@ -426,20 +447,26 @@ public class QahwaDbContext : DbContext
             e.ToTable("match_results");
             e.HasKey(r => r.MatchId);
             e.Property(r => r.MatchId).ValueGeneratedNever();
-            e.Property(r => r.Result).IsRequired().HasConversion<short>().HasColumnType("smallint");
-            e.Property(r => r.TerminationReason).HasConversion<short>().HasColumnType("smallint");
-            e.Property(r => r.SettledAt).IsRequired().HasColumnType("timestamp with time zone");
-            e.Property(r => r.SettlementTxId).HasMaxLength(64).HasColumnType("character varying(64)");
-            e.HasIndex(r => r.Result).HasDatabaseName("ix_match_results_result");
-            e.HasIndex(r => r.SettledAt).HasDatabaseName("ix_match_results_settled_at");
+            e.Property(r => r.WinnerId);
+            e.Property(r => r.LoserId);
+            e.Property(r => r.IsDraw).IsRequired();
+            e.Property(r => r.TerminationReason).IsRequired().HasConversion<short>().HasColumnType("smallint");
+            e.Property(r => r.DurationSeconds).IsRequired();
+            e.Property(r => r.P1RatingBefore).IsRequired();
+            e.Property(r => r.P1RatingAfter).IsRequired();
+            e.Property(r => r.P2RatingBefore).IsRequired();
+            e.Property(r => r.P2RatingAfter).IsRequired();
+            e.Property(r => r.P1XpAwarded).IsRequired();
+            e.Property(r => r.P2XpAwarded).IsRequired();
+            e.Property(r => r.RecordedAt).IsRequired().HasColumnType("timestamp with time zone");
+            e.HasIndex(r => r.WinnerId).HasDatabaseName("ix_match_results_winner");
+            e.HasIndex(r => r.LoserId).HasDatabaseName("ix_match_results_loser");
             e.HasOne(r => r.Match).WithOne().HasForeignKey<MatchResult>(r => r.MatchId)
-                .OnDelete(DeleteBehavior.Cascade).HasConstraintName("fk_match_results_match_id");
+                .OnDelete(DeleteBehavior.Restrict).HasConstraintName("match_results_match_id_fkey");
             e.HasOne(r => r.Winner).WithMany().HasForeignKey(r => r.WinnerId)
-                .OnDelete(DeleteBehavior.SetNull).HasConstraintName("fk_match_results_winner_id");
-            e.HasOne(r => r.WhitePlayer).WithMany().HasForeignKey(r => r.WhitePlayerId)
-                .OnDelete(DeleteBehavior.SetNull).HasConstraintName("fk_match_results_white_player_id");
-            e.HasOne(r => r.BlackPlayer).WithMany().HasForeignKey(r => r.BlackPlayerId)
-                .OnDelete(DeleteBehavior.SetNull).HasConstraintName("fk_match_results_black_player_id");
+                .OnDelete(DeleteBehavior.Restrict).HasConstraintName("match_results_winner_id_fkey");
+            e.HasOne(r => r.Loser).WithMany().HasForeignKey(r => r.LoserId)
+                .OnDelete(DeleteBehavior.Restrict).HasConstraintName("match_results_loser_id_fkey");
         });
     }
 
@@ -458,7 +485,7 @@ public class QahwaDbContext : DbContext
             e.Property(s => s.TotalGamesPlayed).IsRequired();
             e.Property(s => s.UpdatedAt).IsRequired().HasColumnType("timestamp with time zone");
             e.HasOne(s => s.User).WithOne().HasForeignKey<PlayerStatistic>(s => s.UserId)
-                .OnDelete(DeleteBehavior.Cascade).HasConstraintName("fk_player_statistics_user_id");
+                .OnDelete(DeleteBehavior.Cascade).HasConstraintName("player_statistics_user_id_fkey");
         });
 
         mb.Entity<GameRating>(e =>
@@ -477,7 +504,7 @@ public class QahwaDbContext : DbContext
             e.HasIndex(r => r.GameType).HasDatabaseName("ix_game_ratings_game_type");
             e.HasIndex(r => new { r.GameType, r.Rating }).HasDatabaseName("ix_game_ratings_game_type_rating");
             e.HasOne(r => r.User).WithMany().HasForeignKey(r => r.UserId)
-                .OnDelete(DeleteBehavior.Cascade).HasConstraintName("fk_game_ratings_user_id");
+                .OnDelete(DeleteBehavior.Cascade).HasConstraintName("game_ratings_user_id_fkey");
         });
 
         mb.Entity<XpTransaction>(e =>
@@ -486,15 +513,19 @@ public class QahwaDbContext : DbContext
             e.HasKey(t => t.Id);
             e.Property(t => t.Id).ValueGeneratedNever();
             e.Property(t => t.UserId).IsRequired();
+            e.Property(t => t.MatchId);
             e.Property(t => t.SourceType).IsRequired().HasConversion<short>().HasColumnType("smallint");
-            e.Property(t => t.Amount).IsRequired();
-            e.Property(t => t.BalanceAfter).IsRequired();
-            e.Property(t => t.ReferenceId).HasMaxLength(64).HasColumnType("character varying(64)");
-            e.Property(t => t.Note).HasMaxLength(500).HasColumnType("character varying(500)");
+            e.Property(t => t.XpDelta).IsRequired();
+            e.Property(t => t.XpAfter).IsRequired();
             e.Property(t => t.CreatedAt).IsRequired().HasColumnType("timestamp with time zone");
-            e.HasIndex(t => new { t.UserId, t.CreatedAt }).HasDatabaseName("ix_xp_transactions_user_created_at");
+            e.HasIndex(t => new { t.UserId, t.MatchId }).IsUnique()
+                .HasFilter("match_id IS NOT NULL").HasDatabaseName("ux_xp_transactions_user_match");
+            e.HasIndex(t => new { t.UserId, t.CreatedAt }).HasDatabaseName("ix_xp_transactions_user_created");
+            e.HasIndex(t => t.MatchId).HasDatabaseName("ix_xp_transactions_match_id");
             e.HasOne(t => t.User).WithMany().HasForeignKey(t => t.UserId)
-                .OnDelete(DeleteBehavior.Cascade).HasConstraintName("fk_xp_transactions_user_id");
+                .OnDelete(DeleteBehavior.Cascade).HasConstraintName("xp_transactions_user_id_fkey");
+            e.HasOne(t => t.Match).WithMany().HasForeignKey(t => t.MatchId)
+                .OnDelete(DeleteBehavior.Restrict).HasConstraintName("xp_transactions_match_id_fkey");
         });
 
         mb.Entity<LevelDefinition>(e =>
@@ -502,8 +533,9 @@ public class QahwaDbContext : DbContext
             e.ToTable("level_definitions");
             e.HasKey(l => l.Level);
             e.Property(l => l.Level).ValueGeneratedNever();
-            e.Property(l => l.RequiredXp).IsRequired();
-            e.Property(l => l.Title).HasMaxLength(100).HasColumnType("character varying(100)");
+            e.Property(l => l.RequiredTotalXp).IsRequired();
+            e.Property(l => l.Title).HasColumnType("text");
+            e.HasIndex(l => l.RequiredTotalXp).IsUnique().HasDatabaseName("level_definitions_required_total_xp_key");
         });
     }
 }

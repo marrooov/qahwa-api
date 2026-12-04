@@ -79,7 +79,7 @@ public sealed class MigrationRunner
         await EnsureHistoryTableAsync(cancellationToken);
 
         var recorded = await _db.Database.SqlQuery<MigrationRecord>(
-            $"SELECT version AS Version, checksum AS Checksum FROM qahwa_schema_migrations")
+            $"SELECT version AS \"Version\", script_name AS \"ScriptName\", checksum AS \"Checksum\" FROM qahwa_schema_migrations")
             .ToListAsync(cancellationToken);
         if (recorded.Count == 0) return;
 

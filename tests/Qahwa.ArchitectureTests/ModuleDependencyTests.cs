@@ -43,6 +43,39 @@ public class ModuleDependencyTests
     }
 
     [Fact]
+    public void Gaming_references_only_BuildingBlocks_and_Infrastructure()
+    {
+        var gaming = Assembly.Load("Qahwa.Modules.Gaming");
+        var qahwaReferences = gaming.GetReferencedAssemblies()
+            .Select(a => a.Name ?? string.Empty)
+            .Where(name => name.StartsWith("Qahwa.", StringComparison.Ordinal))
+            .OrderBy(name => name, StringComparer.Ordinal)
+            .ToArray();
+
+        Assert.Equal(
+            new[] { "Qahwa.BuildingBlocks", "Qahwa.Infrastructure" },
+            qahwaReferences);
+    }
+
+    [Fact]
+    public void Gaming_public_surface_does_not_leak_the_chess_library()
+    {
+        var gaming = Assembly.Load("Qahwa.Modules.Gaming");
+
+        var result = Types
+            .InAssembly(gaming)
+            .That().ArePublic()
+            .ShouldNot().HaveDependencyOn("Chess")
+            .GetResult();
+
+        var failures = result.FailingTypeNames is { Count: > 0 } names
+            ? string.Join(", ", names)
+            : "(no failing types reported)";
+        Assert.True(result.IsSuccessful,
+            $"The chess library must stay behind the internal IChessEngine. Violations: {failures}");
+    }
+
+    [Fact]
     public void BuildingBlocks_has_no_dependency_on_modules_or_infrastructure()
     {
         var buildingBlocks = Assembly.Load("Qahwa.BuildingBlocks");

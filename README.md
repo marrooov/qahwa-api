@@ -1,6 +1,6 @@
 # Qahwa API
 
-Qahwa is a .NET 10 modular-monolith foundation for the Qahwa social gaming API. Phase 2 establishes the composition root, database contract, operational middleware, real-time host, and test harness; it does not implement product endpoints or game rules yet.
+Qahwa is a .NET 10 modular monolith for the Qahwa social gaming API. Identity, Profiles, Social, Messaging and Gaming (rooms + authoritative Chess) are implemented; Progression settlement, Domino and Notifications remain future phases.
 
 ## Solution layout
 
@@ -81,7 +81,144 @@ $next = Invoke-RestMethod http://localhost:5148/api/auth/refresh -Method Post -C
 Invoke-RestMethod http://localhost:5148/api/auth/logout -Method Post -Headers @{ Authorization = "Bearer $($next.accessToken)" }
 ```
 
-SignalR connections at `/hubs/qahwa?access_token=<jwt>` validate the session ID, write `user_connections`, and update the `user_presence` projection. On the final disconnect, the connection row is removed and presence is returned to offline.
+SignalR connections at `/hubs/qahwa?access_token=<jwt>` validate the session ID, write `user_connections`, join personal group `user:<userId>`, and update the `user_presence` projection. On the final disconnect, the connection row is removed and presence is returned to offline.
+
+## Messaging vertical slice (Phase 5)
+
+All Messaging endpoints require `[Authorize]` and the `auth` rate-limit policy:
+
+- `POST /api/conversations` (`{ "username": "..." }`) — idempotently creates or returns a 1:1 direct conversation (`conversation_type = 0`, canonical 73-char `direct_pair_key`). Requires an active friendship and no `blocked_users` row (`403` otherwise).
+- `GET /api/conversations` — returns the caller's inbox ordered by `last_message_at DESC` with peer summary, `unreadCount`, and `lastMessagePreview` (masked to `null` if deleted for everyone or hidden for the caller).
+- `GET /api/conversations/{id}` — returns conversation details and participants (`404` if missing or caller is not a participant).
+- `POST /api/conversations/group` — returns `501 Not Implemented` (`ProblemDetails`).
+- `POST /api/conversations/{id}/messages` (`{ "idempotencyKey": "...", "content": "...", "messageType": 0 }`) — sends a message (`1..4000` chars) with idempotency via `(sender_id, idempotency_key)` (`200` on same-conversation replay, `409` on cross-conversation reuse or blocked pair), atomically updates `last_message_id` / `last_message_at`, and increments `unread_count` for the recipient only.
+- `GET /api/conversations/{id}/messages?before=<messageId>&limit=<1..50>` — keyset-paginated history (`id DESC`) excluding `deleted_for_everyone_at` and `message_hidden_for` rows for the caller.
+- `DELETE /api/conversations/{id}/messages/{messageId}` — sender-only soft delete (`deleted_for_everyone_at`, `403` for non-sender).
+- `POST /api/conversations/{id}/messages/{messageId}/hide` & `DELETE .../hide` — per-user hide/unhide via `message_hidden_for`.
+- `POST /api/conversations/{id}/read` (`{ "lastReadMessageId": "..." }`) — monotonically advances caller's `last_read_message_id`, resets caller's `unread_count = 0`, and stamps `delivered_at` / `read_at` on unread incoming messages.
+
+```bash
+# Create/get 1:1 conversation
+curl -s -X POST http://localhost:5148/api/conversations \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"username":"bob"}'
+
+# Send idempotent message
+curl -s -X POST http://localhost:5148/api/conversations/$CONV_ID/messages \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d "{\"idempotencyKey\":\"$(uuidgen)\",\"content\":\"Hello!\",\"messageType\":0}"
+
+# Mark read
+curl -s -X POST http://localhost:5148/api/conversations/$CONV_ID/read \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d "{\"lastReadMessageId\":\"$MSG_ID\"}"
+```
+
+Post-commit SignalR events dispatched to `user:<userId>` groups:
+
+- `messageCreated`: `{ conversationId, message, unreadCount }` (sent to recipient)
+- `messageDeleted`: `{ conversationId, messageId, deletedAt }` (sent to both participants)
+- `messageRead`: `{ conversationId, readerUserId, lastReadMessageId, readAt, unreadCount }` (sent to both participants)
+
+## Social vertical slice (Phase 4 completion)
+
+All Social endpoints require `[Authorize]` and the `auth` rate-limit policy:
+
+- `POST /api/social/friends/requests` (`{ "username": "..." }`) — `201`; self-target `400`; duplicate/blocked/already-friends `409`.
+- `POST /api/social/friends/requests/{id}/accept|reject|cancel` — role-checked (`403` for the wrong side), idempotent-state `409`.
+- `GET /api/social/friends`, `GET /api/social/friends/requests?direction=incoming|outgoing|all`.
+- `DELETE /api/social/friends/{username}` — `204` (or `404` if not friends).
+- `POST /api/social/blocks` (`{ "username": "..." }`), `DELETE /api/social/blocks/{username}` (or `?username=`), `GET /api/social/blocks`.
+
+Every send/accept/reject/block runs in a transaction holding
+`pg_advisory_xact_lock(hashtextextended('qahwa:friendship:' || low || ':' || high, 0))` with the
+canonical UUID pair order. Blocking deletes the friendship and cancels pending requests in both
+directions, then prevents new requests.
+
+`POST /api/profiles/me/avatar` (multipart field `file`): 2 MB request limit, decoded to 256×256
+WebP with EXIF/IPTC/XMP stripped, uploaded through `IAvatarStorage`, and `avatar_key` +
+`avatar_version` updated in one transaction. Without R2 configuration the endpoint returns
+`501 ProblemDetails` (`R2__AccountId`, `R2__BucketName`, `R2__AccessKeyId`, `R2__SecretAccessKey`).
+
+## Rooms and Matches (Phase 6)
+
+All Gaming endpoints require `[Authorize]` and the `auth` rate-limit policy. Mutations are HTTP
+only; the hub is not a game transport.
+
+| Method | Path | Notes |
+|---|---|---|
+| `POST` | `/api/rooms` | `{ gameType, visibility, settings? }`; `gameType = 2` → `501`; host seats at 0 |
+| `GET` | `/api/rooms?gameType=&limit=&offset=` | Public waiting rooms, no room codes, pure read |
+| `GET` | `/api/rooms/{id}` | Participants only |
+| `POST` | `/api/rooms/join` | `{ roomCode }` (private rooms) |
+| `POST` | `/api/rooms/{id}/join` | Public rooms; private rooms → `404` |
+| `POST` | `/api/rooms/{id}/ready` | `{ ready }` toggles or sets readiness |
+| `POST` | `/api/rooms/{id}/leave` | Waiting rooms only |
+| `DELETE` | `/api/rooms/{id}` | Host only, not while in progress |
+| `POST` | `/api/rooms/{id}/start` | Host only, two ready participants |
+| `GET` | `/api/matches/{id}` | Stored + computed live clocks |
+| `GET` | `/api/matches/{id}/moves` | SAN history, `move_number ASC` |
+| `POST` | `/api/matches/{id}/moves` | `{ "move": "e4" }` — SAN or UCI |
+| `POST` | `/api/matches/{id}/draw/offer|accept|decline` | Opponent-only accept/decline |
+| `POST` | `/api/matches/{id}/resign` | Opponent wins |
+
+### `settings` time-control contract
+
+```json
+{ "timeControl": { "initialMs": 300000, "incrementMs": 0 } }
+```
+
+Defaults: 5 minutes, no increment. `initialMs` is clamped to `10000..3600000`, `incrementMs` to
+`0..60000`. The server owns both clocks; clients never send time.
+
+### `409` error codes (`ProblemDetails.extensions.code`)
+
+`ALREADY_IN_ROOM`, `ROOM_FULL`, `ROOM_EXPIRED`, `ROOM_NOT_JOINABLE`, `ROOM_IN_PROGRESS`,
+`USER_BLOCKED`, `HOST_ONLY` (403), `START_PRECONDITIONS`, `MATCH_NOT_ACTIVE`, `WRONG_TURN`,
+`MATCH_TIMEOUT`, `CONCURRENT_MOVE`, `DRAW_ALREADY_OFFERED`, `DRAW_OFFER_PENDING`. `400` codes:
+`ILLEGAL_MOVE`, `NO_DRAW_OFFER`. Non-participants always receive `404` (`ROOM_NOT_FOUND` /
+`MATCH_NOT_FOUND`).
+
+### Curl walkthrough (Scholar's mate)
+
+```bash
+# Host (White) creates a public 5-minute room
+curl -s -X POST http://localhost:5148/api/rooms \
+  -H "Authorization: Bearer $ALICE" -H "Content-Type: application/json" \
+  -d '{"gameType":1,"visibility":1,"settings":{"timeControl":{"initialMs":300000,"incrementMs":0}}}'
+
+# Guest (Black) joins by id, both ready, host starts
+curl -s -X POST http://localhost:5148/api/rooms/$ROOM_ID/join -H "Authorization: Bearer $BOB"
+curl -s -X POST http://localhost:5148/api/rooms/$ROOM_ID/ready -H "Authorization: Bearer $ALICE" -H "Content-Type: application/json" -d '{"ready":true}'
+curl -s -X POST http://localhost:5148/api/rooms/$ROOM_ID/ready -H "Authorization: Bearer $BOB"   -H "Content-Type: application/json" -d '{"ready":true}'
+curl -s -X POST http://localhost:5148/api/rooms/$ROOM_ID/start -H "Authorization: Bearer $ALICE"
+
+# Server-validated moves
+for m in e4 e5 Qh5 Nc6 Bc4 Nf6 Qxf7#; do
+  case $m in e4|Qh5|Bc4|Qxf7#) T=$ALICE;; *) T=$BOB;; esac
+  curl -s -X POST http://localhost:5148/api/matches/$MATCH_ID/moves \
+    -H "Authorization: Bearer $T" -H "Content-Type: application/json" -d "{\"move\":\"$m\"}"
+ done
+
+# Final state: status = 2 (Completed), isSettled = false
+curl -s http://localhost:5148/api/matches/$MATCH_ID -H "Authorization: Bearer $ALICE"
+```
+
+### SignalR
+
+`/hubs/qahwa?access_token=<jwt>`. Server methods: `JoinRoom(Guid)`, `JoinMatch(Guid)` (validated
+against PostgreSQL; unauthorized joins throw), `Ping`. Reconnect repopulates `active_room_id` and
+re-joins the groups. Post-commit server events:
+
+- `roomStateUpdated`: `{ roomId, status, matchId, participantIds }`
+- `matchStarted`: `{ matchId, whitePlayerId, blackPlayerId, initialFen, whiteTimeRemainingMs, blackTimeRemainingMs }`
+- `movePlayed`: `{ matchId, moveNumber, san, newFen, whiteRemainingMs, blackRemainingMs, nextTurnUserId, isCheck, serverTimeUtc }`
+- `drawOffered`: `{ matchId, offeredByUserId }`; `drawResolved`: `{ matchId, accepted, resolvedByUserId }`
+- `matchEnded`: `{ matchId, terminationReason, winnerUserId, endedAt }`
+
+`GamingCleanupWorker` sweeps every 5 seconds (`Gaming:CleanupIntervalSeconds`) for expired clocks
+(termination `5`) and expired waiting rooms (`status = 4`). Gaming never writes `match_results`;
+Progression (Phase 7) settles `WHERE status = 2 AND is_settled = false` idempotently.
 
 ## Build and test
 

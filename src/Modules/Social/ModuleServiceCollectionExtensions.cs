@@ -1,3 +1,4 @@
+using FluentValidation;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Qahwa.Modules.Social;
@@ -10,7 +11,8 @@ public static class ModuleServiceCollectionExtensions
 {
     public static IServiceCollection AddSocialModule(this IServiceCollection services)
     {
-        // Feature services are registered here as the module is implemented.
+        services.AddScoped<SocialService>();
+        services.AddScoped<IValidator<UsernameTargetRequest>, UsernameTargetRequestValidator>();
         return services;
     }
 }

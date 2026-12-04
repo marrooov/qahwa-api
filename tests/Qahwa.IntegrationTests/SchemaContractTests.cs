@@ -81,41 +81,75 @@ public class SchemaContractTests
     [Fact]
     public async Task Every_foreign_key_has_a_matching_index()
     {
-        // FK columns must be indexed (Postgres does not auto-index FKs).
+        // Mirrors database/verify/verify_fk_indexes.sql: ordered leading-column match for
+        // composite FKs, partial indexes only when their predicate does not filter rows out,
+        // and a UNIQUE prefix of the FK columns counts (it identifies a single row).
         var missing = await QueryStringsAsync("""
-            SELECT DISTINCT tc.table_name || '.' || kcu.column_name
-            FROM information_schema.table_constraints tc
-            JOIN information_schema.key_column_usage kcu
-              ON kcu.constraint_schema = tc.constraint_schema
-             AND kcu.constraint_name = tc.constraint_name
-            JOIN information_schema.constraint_column_usage ccu
-              ON ccu.constraint_schema = tc.constraint_schema
-             AND ccu.constraint_name = tc.constraint_name
-            WHERE tc.constraint_type = 'FOREIGN KEY'
-              AND tc.table_schema = 'qahwa'
-              AND NOT EXISTS (
-                  SELECT 1 FROM pg_index i
-                  JOIN pg_class c ON c.oid = i.indrelid
-                  JOIN pg_namespace n ON n.oid = c.relnamespace
-                  JOIN pg_attribute a ON a.attrelid = c.oid
-                  WHERE n.nspname = 'qahwa'
-                    AND c.relname = tc.table_name
-                    AND a.attname = kcu.column_name
-                    AND i.indkey[0] = a.attnum)
+            WITH fk AS (
+                SELECT c.conname, n.nspname AS schema, t.relname AS table_name,
+                       array_agg(a.attname ORDER BY x.ord) AS fk_cols
+                FROM pg_constraint c
+                JOIN pg_class t ON t.oid = c.conrelid
+                JOIN pg_namespace n ON n.oid = t.relnamespace
+                JOIN LATERAL unnest(c.conkey) WITH ORDINALITY AS x(attnum, ord) ON true
+                JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = x.attnum
+                WHERE c.contype = 'f' AND n.nspname = 'qahwa'
+                GROUP BY c.oid, c.conname, n.nspname, t.relname
+            ),
+            idx AS (
+                SELECT n.nspname AS schema, t.relname AS table_name,
+                       pg_get_expr(ix.indpred, ix.indrelid) AS pred_expr,
+                       ix.indpred IS NOT NULL AS is_partial,
+                       ix.indisunique AS is_unique,
+                       (SELECT array_agg(a.attname ORDER BY k.ord)
+                        FROM unnest(ix.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
+                        JOIN pg_attribute a ON a.attrelid = ix.indrelid AND a.attnum = k.attnum
+                        WHERE k.attnum > 0) AS key_col_names,
+                       am.amname AS index_type
+                FROM pg_index ix
+                JOIN pg_class i ON i.oid = ix.indexrelid
+                JOIN pg_class t ON t.oid = ix.indrelid
+                JOIN pg_namespace n ON n.oid = t.relnamespace
+                JOIN pg_am am ON am.oid = i.relam
+                WHERE n.nspname = 'qahwa'
+            )
+            SELECT fk.table_name || '.' || array_to_string(fk.fk_cols, ',')
+            FROM fk
+            WHERE NOT EXISTS (
+                SELECT 1 FROM idx
+                WHERE idx.schema = fk.schema
+                  AND idx.table_name = fk.table_name
+                  AND idx.index_type IN ('btree', 'hash')
+                  AND (
+                      (idx.key_col_names[1:array_length(fk.fk_cols, 1)] = fk.fk_cols
+                       AND (NOT idx.is_partial
+                            OR (idx.pred_expr ~ 'IS NOT NULL'
+                                AND idx.pred_expr !~ 'status|is_|deleted|revoked|consumed')))
+                      OR
+                      (idx.is_unique
+                       AND array_length(idx.key_col_names, 1) < array_length(fk.fk_cols, 1)
+                       AND idx.key_col_names = fk.fk_cols[1:array_length(idx.key_col_names, 1)]
+                       AND NOT idx.is_partial)
+                  )
+            )
             """);
 
         Assert.True(missing.Count == 0,
-            $"FK columns without an index: {string.Join(", ", missing)}");
+            $"FK columns without a supporting index: {string.Join(", ", missing)}");
     }
 
     [Fact]
     public async Task Immutability_triggers_exist_on_ledger_tables()
     {
+        // information_schema.triggers omits statement-level (TRUNCATE) triggers, so read pg_trigger.
         var triggers = await QueryStringsAsync("""
-            SELECT DISTINCT event_object_table || ':' || trigger_name
-            FROM information_schema.triggers
-            WHERE trigger_schema = 'qahwa'
-              AND event_object_table IN ('match_results', 'xp_transactions')
+            SELECT DISTINCT c.relname || ':' || t.tgname
+            FROM pg_trigger t
+            JOIN pg_class c ON c.oid = t.tgrelid
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = 'qahwa'
+              AND NOT t.tgisinternal
+              AND c.relname IN ('match_results', 'xp_transactions')
             """);
 
         Assert.Contains("match_results:trg_immutable_match_results", triggers);

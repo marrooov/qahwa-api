@@ -6,9 +6,12 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi;
 using Qahwa.Api.Infrastructure.Configuration;
+using Qahwa.Api.Infrastructure.Events;
 using Qahwa.Api.Infrastructure.Exceptions;
 using Qahwa.Api.Infrastructure.Health;
 using Qahwa.Api.Infrastructure.Realtime;
+using Qahwa.Api.Infrastructure.Storage;
+using Qahwa.BuildingBlocks.DomainEvents;
 using Qahwa.BuildingBlocks.Time;
 using Qahwa.Infrastructure.Persistence;
 using Qahwa.Infrastructure.Persistence.Migrations;
@@ -38,8 +41,11 @@ builder.Services.Configure<IdentityJwtOptions>(builder.Configuration.GetSection(
 var rateLimitConfig = builder.Configuration.GetSection(RateLimitOptions.SectionName).Get<RateLimitOptions>()
     ?? new RateLimitOptions();
 builder.Services.Configure<CorsOptions>(builder.Configuration.GetSection(CorsOptions.SectionName));
+builder.Services.Configure<R2Options>(builder.Configuration.GetSection(R2Options.SectionName));
+builder.Services.AddSingleton<IAvatarStorage, R2AvatarStorage>();
 builder.Services.AddSingleton<StartupValidator>();
 builder.Services.AddSingleton<IClock, SystemClock>();
+builder.Services.Configure<GamingOptions>(builder.Configuration.GetSection(GamingOptions.SectionName));
 
 // ---------------------------------------------------------------------------
 // Persistence: single canonical context; schema comes from database/init, never EF migrations.
@@ -238,6 +244,12 @@ builder.Services.AddSwaggerGen(options =>
 // SignalR foundation (WS5) — business events land with their modules
 // ---------------------------------------------------------------------------
 builder.Services.AddSignalR();
+builder.Services.AddSingleton<IMessagingRealtimeNotifier, SignalRMessagingRealtimeNotifier>();
+builder.Services.AddSingleton<IGamingRealtimeNotifier, SignalRGamingRealtimeNotifier>();
+
+// In-process domain events (spec rule #2): Gaming publishes MatchEnded post-commit;
+// Progression (Phase 7) registers the settlement handler without a module reference.
+builder.Services.AddSingleton<IDomainEventPublisher, InProcessDomainEventPublisher>();
 
 // ---------------------------------------------------------------------------
 // Health: /health/live (no DB) and /health/ready (cheap DB probe)
@@ -304,6 +316,9 @@ app.MapHealthChecks("/health/ready", new Microsoft.AspNetCore.Diagnostics.Health
 app.MapHub<QahwaHub>("/hubs/qahwa").RequireAuthorization();
 app.MapIdentityEndpoints();
 app.MapProfilesEndpoints();
+app.MapSocialEndpoints();
+app.MapMessagingEndpoints();
+app.MapGamingEndpoints();
 
 app.Run();
 

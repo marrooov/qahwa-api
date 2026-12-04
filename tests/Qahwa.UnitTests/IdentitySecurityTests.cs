@@ -20,7 +20,10 @@ public sealed class IdentitySecurityTests
     public void Tampered_argon_hash_is_rejected()
     {
         var hash = PasswordHasher.Hash("CorrectHorseBatteryStaple!");
-        var tampered = hash[..^1] + (hash[^1] == 'A' ? "B" : "A");
+        // Tamper in the middle of the payload: the final base64 character can carry only
+        // padding bits, so changing it sometimes decodes to the identical bytes.
+        const int index = 24;
+        var tampered = hash[..index] + (hash[index] == 'A' ? 'B' : 'A') + hash[(index + 1)..];
 
         Assert.False(PasswordHasher.Verify("CorrectHorseBatteryStaple!", tampered));
     }

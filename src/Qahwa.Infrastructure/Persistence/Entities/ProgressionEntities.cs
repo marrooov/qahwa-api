@@ -27,22 +27,23 @@ public class GameRating
     public DateTime UpdatedAt { get; set; }
 }
 
+/// <summary>Matches qahwa.xp_transactions (01_schema.sql): (user_id, match_id) partial-unique idempotency.</summary>
 public class XpTransaction
 {
     public Guid Id { get; set; } = Guid.CreateVersion7();
     public Guid UserId { get; set; }
     public User? User { get; set; }
+    public Guid? MatchId { get; set; }
+    public GameMatch? Match { get; set; }
     public XpSourceType SourceType { get; set; }
-    public int Amount { get; set; }
-    public int BalanceAfter { get; set; }
-    public string? ReferenceId { get; set; }
-    public string? Note { get; set; }
+    public int XpDelta { get; set; }
+    public long XpAfter { get; set; }
     public DateTime CreatedAt { get; set; }
 }
 
 public class LevelDefinition
 {
     public int Level { get; set; }
-    public int RequiredXp { get; set; }
+    public long RequiredTotalXp { get; set; }
     public string? Title { get; set; }
 }
