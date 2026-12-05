@@ -1,0 +1,102 @@
+{
+  "info": {
+    "_postman_id": "e16f2f72-3c86-4e2b-bb96-33a4f70e00d2",
+    "name": "Qahwa API",
+    "description": "Local development collection for Qahwa. Select the Qahwa Local environment before sending requests.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "Health",
+      "item": [
+        {
+          "name": "Live",
+          "request": { "method": "GET", "url": "{{baseUrl}}/health/live" }
+        },
+        {
+          "name": "Ready (database)",
+          "request": { "method": "GET", "url": "{{baseUrl}}/health/ready" }
+        }
+      ]
+    },
+    {
+      "name": "Authentication",
+      "item": [
+        {
+          "name": "Register",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"username\": \"{{username}}\",\n  \"displayName\": \"{{displayName}}\",\n  \"email\": \"{{email}}\",\n  \"password\": \"{{password}}\"\n}" },
+            "url": "{{baseUrl}}/api/auth/register"
+          }
+        },
+        {
+          "name": "Login (save tokens)",
+          "event": [{ "listen": "test", "script": { "exec": [
+            "pm.test('Login succeeded', function () { pm.expect(pm.response.code).to.equal(200); });",
+            "const response = pm.response.json();",
+            "pm.environment.set('accessToken', response.accessToken);",
+            "pm.environment.set('refreshToken', response.refreshToken);",
+            "pm.environment.set('sessionId', response.sessionId);"
+          ] } }],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"identifier\": \"{{email}}\",\n  \"password\": \"{{password}}\",\n  \"deviceName\": \"Postman\"\n}" },
+            "url": "{{baseUrl}}/api/auth/login"
+          }
+        },
+        {
+          "name": "Refresh (replace tokens)",
+          "event": [{ "listen": "test", "script": { "exec": [
+            "pm.test('Refresh succeeded', function () { pm.expect(pm.response.code).to.equal(200); });",
+            "const response = pm.response.json();",
+            "pm.environment.set('accessToken', response.accessToken);",
+            "pm.environment.set('refreshToken', response.refreshToken);",
+            "pm.environment.set('sessionId', response.sessionId);"
+          ] } }],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"refreshToken\": \"{{refreshToken}}\"\n}" },
+            "url": "{{baseUrl}}/api/auth/refresh"
+          }
+        },
+        {
+          "name": "Me",
+          "request": { "method": "GET", "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] }, "url": "{{baseUrl}}/api/auth/me" }
+        },
+        {
+          "name": "Sessions",
+          "request": { "method": "GET", "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] }, "url": "{{baseUrl}}/api/auth/sessions" }
+        },
+        {
+          "name": "Delete current session",
+          "request": { "method": "DELETE", "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] }, "url": "{{baseUrl}}/api/auth/sessions/{{sessionId}}" }
+        },
+        {
+          "name": "Logout",
+          "request": { "method": "POST", "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] }, "url": "{{baseUrl}}/api/auth/logout" }
+        }
+      ]
+    },
+    {
+      "name": "Profiles",
+      "item": [
+        {
+          "name": "Public profile by username",
+          "request": { "method": "GET", "url": "{{baseUrl}}/api/profiles/{{username}}" }
+        },
+        {
+          "name": "My profile",
+          "request": { "method": "GET", "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] }, "url": "{{baseUrl}}/api/profiles/me" }
+        },
+        {
+          "name": "Search profiles",
+          "request": { "method": "GET", "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] }, "url": "{{baseUrl}}/api/profiles/search?query={{username}}" }
+        }
+      ]
+    }
+  ]
+}

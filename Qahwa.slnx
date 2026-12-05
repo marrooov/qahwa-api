@@ -1,0 +1,20 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Qahwa.Api/Qahwa.Api.csproj" />
+    <Project Path="src/Qahwa.BuildingBlocks/Qahwa.BuildingBlocks.csproj" />
+    <Project Path="src/Qahwa.Infrastructure/Qahwa.Infrastructure.csproj" />
+  </Folder>
+  <Folder Name="/src/Modules/">
+    <Project Path="src/Modules/Identity/Qahwa.Modules.Identity.csproj" />
+    <Project Path="src/Modules/Profiles/Qahwa.Modules.Profiles.csproj" />
+    <Project Path="src/Modules/Social/Qahwa.Modules.Social.csproj" />
+    <Project Path="src/Modules/Messaging/Qahwa.Modules.Messaging.csproj" />
+    <Project Path="src/Modules/Gaming/Qahwa.Modules.Gaming.csproj" />
+    <Project Path="src/Modules/Progression/Qahwa.Modules.Progression.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Qahwa.UnitTests/Qahwa.UnitTests.csproj" />
+    <Project Path="tests/Qahwa.IntegrationTests/Qahwa.IntegrationTests.csproj" />
+    <Project Path="tests/Qahwa.ArchitectureTests/Qahwa.ArchitectureTests.csproj" />
+  </Folder>
+</Solution>

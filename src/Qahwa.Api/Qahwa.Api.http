@@ -1,0 +1,11 @@
+@Qahwa.Api_HostAddress = http://localhost:5148
+
+GET {{Qahwa.Api_HostAddress}}/openapi/v1.json
+Accept: application/json
+
+###
+
+GET {{Qahwa.Api_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###
