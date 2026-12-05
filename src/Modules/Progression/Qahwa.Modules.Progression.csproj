@@ -8,6 +8,12 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Qahwa.UnitTests" />
+    <InternalsVisibleTo Include="Qahwa.IntegrationTests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="..\..\Qahwa.BuildingBlocks\Qahwa.BuildingBlocks.csproj" />
     <ProjectReference Include="..\..\Qahwa.Infrastructure\Qahwa.Infrastructure.csproj" />
   </ItemGroup>

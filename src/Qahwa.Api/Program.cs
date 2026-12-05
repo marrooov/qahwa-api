@@ -66,7 +66,7 @@ builder.Services.AddProfilesVerticalSlice();
 builder.Services.AddSocialModule();
 builder.Services.AddMessagingModule();
 builder.Services.AddGamingModule();
-builder.Services.AddProgressionModule();
+builder.Services.AddProgressionModule(builder.Configuration);
 
 // ---------------------------------------------------------------------------
 // ProblemDetails + centralized exception handling (SQLSTATE-aware)
@@ -246,6 +246,7 @@ builder.Services.AddSwaggerGen(options =>
 builder.Services.AddSignalR();
 builder.Services.AddSingleton<IMessagingRealtimeNotifier, SignalRMessagingRealtimeNotifier>();
 builder.Services.AddSingleton<IGamingRealtimeNotifier, SignalRGamingRealtimeNotifier>();
+builder.Services.AddSingleton<IProgressionRealtimeNotifier, SignalRProgressionRealtimeNotifier>();
 
 // In-process domain events (spec rule #2): Gaming publishes MatchEnded post-commit;
 // Progression (Phase 7) registers the settlement handler without a module reference.
@@ -319,6 +320,7 @@ app.MapProfilesEndpoints();
 app.MapSocialEndpoints();
 app.MapMessagingEndpoints();
 app.MapGamingEndpoints();
+app.MapProgressionEndpoints();
 
 app.Run();
 

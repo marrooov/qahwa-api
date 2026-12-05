@@ -29,6 +29,8 @@ public sealed class QahwaApiFactory : WebApplicationFactory<Program>
         builder.UseSetting("Environment", "Development");
         // Tests drive MatchService.SweepAsync explicitly; the periodic worker would race them.
         builder.UseSetting("Gaming:CleanupWorkerEnabled", "false");
+        // Same for Progression: tests drive SweepOnceAsync / SettleMatchAsync explicitly.
+        builder.UseSetting("Progression:SweeperEnabled", "false");
     }
 
     /// <summary>Creates a scope for direct DbContext access.</summary>

@@ -1,6 +1,6 @@
 # Qahwa API
 
-Qahwa is a .NET 10 modular monolith for the Qahwa social gaming API. Identity, Profiles, Social, Messaging and Gaming (rooms + authoritative Chess) are implemented; Progression settlement, Domino and Notifications remain future phases.
+Qahwa is a .NET 10 modular monolith for the Qahwa social gaming API. Identity, Profiles, Social, Messaging, Gaming (rooms + authoritative Chess) and Progression (match settlement, XP/levels/Elo) are implemented; Domino and Notifications remain future phases.
 
 ## Solution layout
 
@@ -200,7 +200,8 @@ for m in e4 e5 Qh5 Nc6 Bc4 Nf6 Qxf7#; do
     -H "Authorization: Bearer $T" -H "Content-Type: application/json" -d "{\"move\":\"$m\"}"
  done
 
-# Final state: status = 2 (Completed), isSettled = false
+# Final state: status = 2 (Completed), isSettled = true — the MatchEnded domain event
+# settles the match (XP ledger, Elo, match_results gate) before this response is written
 curl -s http://localhost:5148/api/matches/$MATCH_ID -H "Authorization: Bearer $ALICE"
 ```
 
@@ -218,7 +219,34 @@ re-joins the groups. Post-commit server events:
 
 `GamingCleanupWorker` sweeps every 5 seconds (`Gaming:CleanupIntervalSeconds`) for expired clocks
 (termination `5`) and expired waiting rooms (`status = 4`). Gaming never writes `match_results`;
-Progression (Phase 7) settles `WHERE status = 2 AND is_settled = false` idempotently.
+Progression owns settlement (Phase 7, see below).
+
+## Progression (Phase 7)
+
+Settlement is atomic and idempotent: one `READ COMMITTED` transaction locks `game_matches`, then
+`player_statistics`/`game_ratings` (ascending `user_id`), computes XP/Elo/level in memory, and uses
+`INSERT INTO match_results ... ON CONFLICT (match_id) DO NOTHING RETURNING match_id` as the gate —
+exactly one settlement wins a race, everything after it commits together, and retries are safe.
+Winner/termination are re-derived from the durable outcome bridge in `game_rooms.settings.outcome`
+(never trusted from the event payload).
+
+- XP: win 50 / draw 20 / loss 10; matches `< 15s` or `< 4 moves` settle with 0 XP and no rating
+  change (counters still increment). Elo: fixed `K = 32`, exact zero-sum, no floor.
+- Consumption: `MatchEndedSettlementHandler` settles inline after every match end;
+  `ProgressionSettlementSweeper` re-polls `status = 2 AND is_settled = false` every
+  `Progression:SettlementSweepIntervalSeconds` (default 10) so a restart never orphans a match.
+
+```powershell
+curl -s http://localhost:5148/api/progression/me -H "Authorization: Bearer $ALICE"
+curl -s http://localhost:5148/api/progression/levels -H "Authorization: Bearer $ALICE"
+curl -s "http://localhost:5148/api/progression/leaderboard?gameType=1&limit=20" -H "Authorization: Bearer $ALICE"
+curl -s http://localhost:5148/api/progression/me/transactions -H "Authorization: Bearer $ALICE"
+curl -s http://localhost:5148/api/matches/$MATCH_ID/result -H "Authorization: Bearer $ALICE"  # 404 non-participant, 409 not settled
+```
+
+Post-commit SignalR events on `user:{id}`: `matchSettled`
+`{ matchId, winnerUserId, loserUserId, isDraw, terminationReason, isAntiAbuse, p1RatingBefore/After,
+p2RatingBefore/After, p1XpAwarded, p2XpAwarded }` and `levelUp` `{ userId, oldLevel, newLevel, title }`.
 
 ## Build and test
 
@@ -236,6 +264,7 @@ Run the SQL verification scripts only against a disposable database:
 ./database/verify/Compare-SpecSql.ps1
 ```
 
-## Phase 2 scope remaining
+## Remaining phases
 
-Business use cases (registration, login, profile workflows, social, messaging, room management, chess rules, and progression settlement) are added inside their module projects in future phases. Domino and notifications do not yet have independent module projects.
+Dominoes plus matchmaking, Notifications (persistent feed and push), and email-OTP/admin flows are
+added in future phases. Domino and notifications do not yet have independent module projects.

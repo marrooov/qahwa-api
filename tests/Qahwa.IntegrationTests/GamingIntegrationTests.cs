@@ -95,7 +95,8 @@ public class GamingIntegrationTests : IDisposable
         var finished = (await aliceClient.GetFromJsonAsync<MatchDto>($"/api/matches/{match.Id}", JsonOptions))!;
         Assert.Equal((short)MatchStatus.Completed, finished.Status);
         Assert.NotNull(finished.EndedAt);
-        Assert.False(finished.IsSettled);
+        // Phase 7: the MatchEnded domain event settles inline post-commit, before the response.
+        Assert.True(finished.IsSettled);
         Assert.Equal(7, finished.MoveCount);
 
         var moves = (await bobClient.GetFromJsonAsync<List<MatchMoveDto>>($"/api/matches/{match.Id}/moves", JsonOptions))!;
@@ -108,7 +109,8 @@ public class GamingIntegrationTests : IDisposable
 
         using var scope = _factory.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<QahwaDbContext>();
-        Assert.False(await db.MatchResults.AnyAsync(r => r.MatchId == match.Id));
+        // Phase 7: the settlement gate row exists once the game ends (was Phase 6's "never").
+        Assert.True(await db.MatchResults.AnyAsync(r => r.MatchId == match.Id));
     }
 
     [Fact]
@@ -251,7 +253,7 @@ public class GamingIntegrationTests : IDisposable
 
         var finished = (await aliceClient.GetFromJsonAsync<MatchDto>($"/api/matches/{match.Id}", JsonOptions))!;
         Assert.Equal((short)MatchStatus.Completed, finished.Status);
-        Assert.False(finished.IsSettled);
+        Assert.True(finished.IsSettled); // Phase 7 settles draws inline via the domain event
         Assert.Null(finished.DrawOfferedByUserId);
     }
 
@@ -321,7 +323,7 @@ public class GamingIntegrationTests : IDisposable
 
         var sweptMatch = (await bobClient.GetFromJsonAsync<MatchDto>($"/api/matches/{second.Id}", JsonOptions))!;
         Assert.Equal((short)MatchStatus.Completed, sweptMatch.Status);
-        Assert.False(sweptMatch.IsSettled);
+        Assert.True(sweptMatch.IsSettled); // sweeper dispatches MatchEnded, so Phase 7 settles it too
     }
 
     [Fact]

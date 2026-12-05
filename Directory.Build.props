@@ -1,0 +1,42 @@
+<Project>
+
+  <!--
+    NuGet audit suppressions for SixLabors.ImageSharp 3.1.12 (Six Labors Split License).
+
+    WHY THIS VERSION: 3.2.0+ ships build-time license-key enforcement that fails Release
+    builds without a paid key; 3.1.12 is the newest Split-License version without it.
+
+    WHY THESE ADVISORIES ARE SUPPRESSED (all four are neutralized in this codebase):
+      GHSA-j9gm-c75j-xc9q  TIFF CCITT T4 *encoder* OOB  -> we only ever encode WebP.
+      GHSA-jjfr-hcj7-qf5w  TIFF CCITT T6 *encoder* OOB  -> we only ever encode WebP.
+      GHSA-v76p-62qx-wwq2  tiled fax TIFF *decoder* OOB -> TIFF codec is not registered
+                                            for avatar decoding (AvatarProcessor allow-list).
+      GHSA-wmxv-xphr-5c9g  BigTIFF decode DoS loop      -> same: TIFF codec not registered.
+      GHSA-j3p4-wp97-rph4  HistogramEqualization OOB     -> requires decoding TIFF as
+                                            Image<HalfVector4> AND calling
+                                            HistogramEqualization(); neither is ever done
+                                            here, and TIFF codecs are not registered.
+
+    RESIDUAL RISK ACCEPTED (no fix below 3.2.0):
+      GHSA-gwg2-r3hj-4w44  ICC CLUT parsing can allocate ~115 MB transiently from a
+                                            crafted embedded ICC profile before rejecting
+                                            it. Reachable on avatar upload, but the
+                                            allocation is transient (collectible), the
+                                            endpoint enforces a 2 MB body cap and rate
+                                            limiting (anon/auth policies), and no patched
+                                            3.x release exists without license enforcement.
+
+    The avatar pipeline (src/Modules/Profiles/AvatarContracts.cs) decodes ONLY
+    JPEG/PNG/WebP/BMP/GIF via a restricted SixLabors Configuration, so the TIFF decode
+    paths are unreachable. Re-evaluate before upgrading ImageSharp or adding formats.
+  -->
+  <ItemGroup>
+    <NuGetAuditSuppress Include="https://github.com/advisories/GHSA-j9gm-c75j-xc9q" />
+    <NuGetAuditSuppress Include="https://github.com/advisories/GHSA-jjfr-hcj7-qf5w" />
+    <NuGetAuditSuppress Include="https://github.com/advisories/GHSA-v76p-62qx-wwq2" />
+    <NuGetAuditSuppress Include="https://github.com/advisories/GHSA-wmxv-xphr-5c9g" />
+    <NuGetAuditSuppress Include="https://github.com/advisories/GHSA-j3p4-wp97-rph4" />
+    <NuGetAuditSuppress Include="https://github.com/advisories/GHSA-gwg2-r3hj-4w44" />
+  </ItemGroup>
+
+</Project>

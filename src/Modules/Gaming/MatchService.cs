@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -415,16 +416,34 @@ internal sealed class MatchService(
 
         await db.ClearActiveRoomAsync(playerIds, match.RoomId, ct);
 
+        // Durable outcome bridge for Phase 7 (spec §5.8): game_matches has no
+        // winner/termination columns (§3 DDL is canonical), so settlement facts are merged
+        // into the room's free-form settings document in the SAME transaction as the match
+        // end. Progression re-derives winner + reason from PostgreSQL — the domain event
+        // payload stays a pure trigger hint — which is what makes the restart sweeper
+        // (`status = 2 AND is_settled = false`) able to settle matches whose event was lost.
+        var outcomeJson = JsonSerializer.Serialize(
+            new { outcome = new { winnerUserId, terminationReason = (short)reason, endedAt = now } },
+            OutcomeJsonOptions);
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE qahwa.game_rooms
+            SET settings = settings || {outcomeJson}::jsonb
+            WHERE id = {match.RoomId}
+            """, ct);
+
         var realtime = new MatchEndedEvent(match.Id, (short)reason, winnerUserId, now);
         var domainEvent = new MatchEndedDomainEvent(match.Id, match.RoomId, winnerUserId, (short)reason, now);
 
         return new MatchEndedInfo(match, realtime, domainEvent);
     }
 
+    private static readonly JsonSerializerOptions OutcomeJsonOptions = new(JsonSerializerDefaults.Web);
+
     private async Task DispatchMatchEndedAsync(MatchEndedInfo ended, CancellationToken ct)
     {
         // Post-commit only. Phase 7 registers an IDomainEventHandler<MatchEndedDomainEvent>
-        // to settle the match; Phase 6 has no handler and must not fail on that.
+        // that settles the match idempotently; failures there are swallowed by the publisher
+        // and the settlement sweeper (spec §5.8) is the durability net.
         await domainEvents.PublishAsync(ended.DomainEvent, ct);
         await notifier.NotifyMatchAsync(ended.Match.Id, "matchEnded", ended.Event, ct);
     }

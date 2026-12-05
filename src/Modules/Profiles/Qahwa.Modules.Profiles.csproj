@@ -10,7 +10,10 @@
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="FluentValidation" Version="12.1.0" />
-    <PackageReference Include="SixLabors.ImageSharp" Version="4.1.4" />
+    <!-- Six Labors Split License (free for this use). 3.2.0+ adds build-time license-key
+         enforcement that fails Release builds without a paid key; stay on 3.1.x
+         (last line without validation targets) unless a key is procured. -->
+    <PackageReference Include="SixLabors.ImageSharp" Version="3.1.12" />
     <ProjectReference Include="..\..\Qahwa.BuildingBlocks\Qahwa.BuildingBlocks.csproj" />
     <ProjectReference Include="..\..\Qahwa.Infrastructure\Qahwa.Infrastructure.csproj" />
   </ItemGroup>
