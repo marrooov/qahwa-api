@@ -65,6 +65,7 @@ public class GamingIntegrationTests : IDisposable
         Assert.Equal(bob.UserId, match.PlayerTwoId);
         Assert.Equal(alice.UserId, match.CurrentTurnUserId);
         Assert.Equal(0, match.MoveCount);
+        Assert.NotNull(match.Clock);
         Assert.Equal(300_000, match.Clock.WhiteTimeRemainingMs);
         Assert.False(match.IsSettled);
         Assert.False(match.IsCheck);

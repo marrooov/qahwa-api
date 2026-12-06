@@ -4,6 +4,9 @@ using FluentValidation.Results;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.EntityFrameworkCore;
+using Qahwa.Infrastructure.Persistence;
+using Qahwa.Infrastructure.Persistence.Entities;
 
 namespace Qahwa.Modules.Gaming;
 
@@ -29,6 +32,7 @@ public static class GamingEndpoints
 
         var matches = app.MapGroup("/api/matches").RequireAuthorization().RequireRateLimiting("auth");
         matches.MapGet("/{id:guid}", GetMatch);
+        matches.MapGet("/{id:guid}/domino", GetDominoView);
         matches.MapGet("/{id:guid}/moves", GetMoves);
         matches.MapPost("/{id:guid}/moves", PlayMove);
         matches.MapPost("/{id:guid}/draw/offer", OfferDraw);
@@ -163,6 +167,17 @@ public static class GamingEndpoints
         return outcome.IsSuccess ? Results.Ok(outcome.Value) : Problem(outcome);
     }
 
+    private static async Task<IResult> GetDominoView(
+        Guid id,
+        ClaimsPrincipal principal,
+        MatchService service,
+        CancellationToken ct)
+    {
+        if (!TryUserId(principal, out var callerId)) return Unauthorized();
+        var outcome = await service.GetDominoViewAsync(callerId, id, ct);
+        return outcome.IsSuccess ? Results.Ok(outcome.Value) : Problem(outcome);
+    }
+
     private static async Task<IResult> GetMoves(
         Guid id,
         ClaimsPrincipal principal,
@@ -179,12 +194,24 @@ public static class GamingEndpoints
         PlayMoveRequest request,
         ClaimsPrincipal principal,
         IValidator<PlayMoveRequest> validator,
+        QahwaDbContext db,
         MatchService service,
         CancellationToken ct)
     {
         if (!TryUserId(principal, out var callerId)) return Unauthorized();
         var validation = await validator.ValidateAsync(request, ct);
         if (!validation.IsValid) return Validation(validation);
+
+        var gameType = await db.GameMatches.AsNoTracking()
+            .Where(m => m.Id == id)
+            .Select(m => (GameType?)m.GameType)
+            .SingleOrDefaultAsync(ct);
+
+        if (gameType == GameType.Domino)
+        {
+            var dominoOutcome = await service.PlayDominoMoveAsync(callerId, id, request.Move, ct);
+            return dominoOutcome.IsSuccess ? Results.Ok(dominoOutcome.Value) : Problem(dominoOutcome);
+        }
 
         var outcome = await service.PlayMoveAsync(callerId, id, request.Move, ct);
         return outcome.IsSuccess ? Results.Ok(outcome.Value) : Problem(outcome);

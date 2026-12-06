@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -5,6 +6,7 @@ using Qahwa.BuildingBlocks.Time;
 using Qahwa.Infrastructure.Persistence;
 using Qahwa.Infrastructure.Persistence.Entities;
 using Qahwa.Modules.Gaming.Chess;
+using Qahwa.Modules.Gaming.Domino;
 
 namespace Qahwa.Modules.Gaming;
 
@@ -25,10 +27,15 @@ internal sealed class RoomService(
     QahwaDbContext db,
     IClock clock,
     IChessEngine chessEngine,
+    IDominoEngine dominoEngine,
     IGamingRealtimeNotifier notifier,
     IOptions<GamingOptions> options)
 {
     private const int MaxRoomCodeAttempts = 8;
+    private const int MinDominoTurnTimeoutMs = 10_000;
+    private const int MaxDominoTurnTimeoutMs = 3_600_000;
+    private const int DefaultDominoTurnTimeoutMs = 60_000;
+
     private readonly GamingOptions _options = options.Value;
 
     public async Task<GamingOutcome<RoomDto>> CreateRoomAsync(
@@ -36,12 +43,23 @@ internal sealed class RoomService(
         CreateRoomRequest request,
         CancellationToken ct)
     {
-        if (request.GameType == (int)GameType.Domino)
+        if (request.GameType is not ((int)GameType.Chess or (int)GameType.Domino))
             return GamingOutcome<RoomDto>.Fail(
-                StatusCodes.Status501NotImplemented,
-                "DOMINO_NOT_IMPLEMENTED",
-                "Not Implemented",
-                "Domino rooms are not implemented in this phase.");
+                StatusCodes.Status400BadRequest,
+                "INVALID_GAME_TYPE",
+                "Bad Request",
+                "GameType must be 1 (Chess) or 2 (Domino).");
+
+        if (request.Visibility is not ((int)RoomVisibility.Private or (int)RoomVisibility.Public))
+            return GamingOutcome<RoomDto>.Fail(
+                StatusCodes.Status400BadRequest,
+                "INVALID_VISIBILITY",
+                "Bad Request",
+                "Visibility must be 0 (Private) or 1 (Public).");
+
+        var settingsOutcome = ValidateAndNormalizeSettings((GameType)request.GameType, request.Settings);
+        if (settingsOutcome.Error is not null)
+            return settingsOutcome.Error;
 
         if (await db.HasActiveParticipationAsync(callerId, ct))
             return GamingOutcome<RoomDto>.Fail(
@@ -50,7 +68,6 @@ internal sealed class RoomService(
                 "Conflict",
                 "You are already in a waiting room or an in-progress match.");
 
-        var timeControl = ChessTimeControl.Parse(request.Settings);
         var now = clock.UtcNow.UtcDateTime;
 
         for (var attempt = 0; attempt < MaxRoomCodeAttempts; attempt++)
@@ -64,7 +81,7 @@ internal sealed class RoomService(
                 Status = RoomStatus.Waiting,
                 HostUserId = callerId,
                 MaxPlayers = 2,
-                Settings = timeControl.ToSettingsJson(),
+                Settings = settingsOutcome.NormalizedJson!,
                 ExpiresAt = now.AddMinutes(Math.Clamp(_options.RoomTtlMinutes, 1, 24 * 60)),
                 CreatedAt = now,
             };
@@ -256,7 +273,6 @@ internal sealed class RoomService(
             if (room.HostUserId == callerId)
                 room.HostUserId = remaining[0].UserId;
 
-            // A room that lost a seat is no longer startable until both seats are ready again.
             if (room.Status == RoomStatus.Ready)
                 room.Status = RoomStatus.Waiting;
         }
@@ -309,7 +325,8 @@ internal sealed class RoomService(
     }
 
     /// <summary>
-    /// Atomically starts a match: game_matches + chess_game_states + room status + active_room_id.
+    /// Atomically starts a match for Chess or Domino:
+    /// game_matches + (chess_game_states | domino_game_states) + room status + active_room_id.
     /// </summary>
     public async Task<GamingOutcome<MatchDto>> StartAsync(Guid callerId, Guid roomId, CancellationToken ct)
     {
@@ -339,42 +356,59 @@ internal sealed class RoomService(
                 "Conflict",
                 "Starting requires exactly two participants who are both ready.");
 
-        var timeControl = GamingDtoProjections.TimeControlFor(room);
         var now = clock.UtcNow.UtcDateTime;
-
-        var white = participants[0].UserId;
-        var black = participants[1].UserId;
+        var playerOne = participants[0].UserId;
+        var playerTwo = participants[1].UserId;
 
         var match = new GameMatch
         {
             Id = Guid.CreateVersion7(),
             RoomId = roomId,
-            GameType = GameType.Chess,
-            PlayerOneId = white,
-            PlayerTwoId = black,
+            GameType = room.GameType,
+            PlayerOneId = playerOne,
+            PlayerTwoId = playerTwo,
             Status = MatchStatus.Active,
-            CurrentTurnUserId = white,
+            CurrentTurnUserId = playerOne,
             MoveCount = 0,
             IsSettled = false,
             StartedAt = now,
         };
 
-        var state = new ChessGameState
-        {
-            MatchId = match.Id,
-            CurrentFen = chessEngine.InitialFen,
-            WhiteTimeRemainingMs = timeControl.InitialMs,
-            BlackTimeRemainingMs = timeControl.InitialMs,
-            LastMoveAt = now,
-            DrawOfferedByUserId = null,
-            IsCheck = false,
-        };
-
         db.GameMatches.Add(match);
-        db.ChessGameStates.Add(state);
+
+        var initialFen = string.Empty;
+        var whiteMs = 0;
+        var blackMs = 0;
+
+        if (room.GameType == GameType.Chess)
+        {
+            var timeControl = GamingDtoProjections.TimeControlFor(room);
+            var chessState = new ChessGameState
+            {
+                MatchId = match.Id,
+                CurrentFen = chessEngine.InitialFen,
+                WhiteTimeRemainingMs = timeControl.InitialMs,
+                BlackTimeRemainingMs = timeControl.InitialMs,
+                LastMoveAt = now,
+                DrawOfferedByUserId = null,
+                IsCheck = false,
+            };
+
+            db.ChessGameStates.Add(chessState);
+            initialFen = chessState.CurrentFen;
+            whiteMs = chessState.WhiteTimeRemainingMs;
+            blackMs = chessState.BlackTimeRemainingMs;
+        }
+        else if (room.GameType == GameType.Domino)
+        {
+            var initialDomino = dominoEngine.CreateInitialState(match.Id, playerOne, playerTwo, Random.Shared);
+            var dominoEntity = DominoStateMapper.ToEntity(initialDomino);
+            db.DominoGameStates.Add(dominoEntity);
+        }
+
         room.Status = RoomStatus.InProgress;
 
-        await db.SetActiveRoomAsync([white, black], roomId, ct);
+        await db.SetActiveRoomAsync([playerOne, playerTwo], roomId, ct);
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
 
@@ -383,15 +417,124 @@ internal sealed class RoomService(
 
         await notifier.NotifyMatchAsync(match.Id, "matchStarted", new MatchStartedEvent(
             match.Id,
-            white,
-            black,
-            state.CurrentFen,
-            state.WhiteTimeRemainingMs,
-            state.BlackTimeRemainingMs), ct);
+            playerOne,
+            playerTwo,
+            initialFen,
+            whiteMs,
+            blackMs), ct);
 
-        await BroadcastRoomAsync(room, [white, black], ct);
+        await BroadcastRoomAsync(room, [playerOne, playerTwo], ct);
 
         return new GamingOutcome<MatchDto>(StatusCodes.Status201Created, matchDto);
+    }
+
+    private (string? NormalizedJson, GamingOutcome<RoomDto>? Error) ValidateAndNormalizeSettings(
+        GameType gameType,
+        JsonElement? settings)
+    {
+        if (gameType == GameType.Chess)
+        {
+            if (settings is { ValueKind: JsonValueKind.Object } obj)
+            {
+                if (obj.TryGetProperty("turnTimeoutMs", out _) || obj.TryGetProperty("ruleSet", out _))
+                {
+                    return (null, GamingOutcome<RoomDto>.Fail(
+                        StatusCodes.Status400BadRequest,
+                        "SETTINGS_INVALID",
+                        "Bad Request",
+                        "Domino-specific settings (turnTimeoutMs, ruleSet) are not valid for Chess rooms."));
+                }
+            }
+            else if (settings is { ValueKind: not (JsonValueKind.Null or JsonValueKind.Undefined) })
+            {
+                return (null, GamingOutcome<RoomDto>.Fail(
+                    StatusCodes.Status400BadRequest,
+                    "SETTINGS_INVALID",
+                    "Bad Request",
+                    "Settings must be a JSON object."));
+            }
+
+            var timeControl = ChessTimeControl.Parse(settings);
+            return (timeControl.ToSettingsJson(), null);
+        }
+
+        var ruleSet = "BlockDoubleSix";
+        var turnTimeoutMs = DefaultDominoTurnTimeoutMs;
+
+        if (settings is { ValueKind: JsonValueKind.Object } domObj)
+        {
+            if (domObj.TryGetProperty("timeControl", out _) ||
+                domObj.TryGetProperty("initialSeconds", out _) ||
+                domObj.TryGetProperty("incrementSeconds", out _))
+            {
+                return (null, GamingOutcome<RoomDto>.Fail(
+                    StatusCodes.Status400BadRequest,
+                    "SETTINGS_INVALID",
+                    "Bad Request",
+                    "Chess timeControl settings are not valid for Domino rooms."));
+            }
+
+            if (domObj.TryGetProperty("ruleSet", out var ruleProp) && ruleProp.ValueKind != JsonValueKind.Null)
+            {
+                if (ruleProp.ValueKind != JsonValueKind.String)
+                {
+                    return (null, GamingOutcome<RoomDto>.Fail(
+                        StatusCodes.Status400BadRequest,
+                        "SETTINGS_INVALID",
+                        "Bad Request",
+                        "ruleSet must be a string."));
+                }
+
+                ruleSet = ruleProp.GetString() ?? string.Empty;
+                if (!string.Equals(ruleSet, "BlockDoubleSix", StringComparison.Ordinal))
+                {
+                    return (null, GamingOutcome<RoomDto>.Fail(
+                        StatusCodes.Status400BadRequest,
+                        "RULE_SET_UNSUPPORTED",
+                        "Bad Request",
+                        $"Unsupported Domino ruleSet '{ruleSet}'. Supported: BlockDoubleSix."));
+                }
+            }
+
+            if (domObj.TryGetProperty("turnTimeoutMs", out var timeoutProp) && timeoutProp.ValueKind != JsonValueKind.Null)
+            {
+                if (timeoutProp.ValueKind != JsonValueKind.Number || !timeoutProp.TryGetInt32(out var parsedTimeout))
+                {
+                    return (null, GamingOutcome<RoomDto>.Fail(
+                        StatusCodes.Status400BadRequest,
+                        "SETTINGS_INVALID",
+                        "Bad Request",
+                        "turnTimeoutMs must be an integer."));
+                }
+
+                if (parsedTimeout < MinDominoTurnTimeoutMs || parsedTimeout > MaxDominoTurnTimeoutMs)
+                {
+                    return (null, GamingOutcome<RoomDto>.Fail(
+                        StatusCodes.Status400BadRequest,
+                        "SETTINGS_INVALID",
+                        "Bad Request",
+                        $"turnTimeoutMs must be between {MinDominoTurnTimeoutMs} and {MaxDominoTurnTimeoutMs} ms."));
+                }
+
+                turnTimeoutMs = parsedTimeout;
+            }
+        }
+        else if (settings is { ValueKind: not (JsonValueKind.Null or JsonValueKind.Undefined) })
+        {
+            return (null, GamingOutcome<RoomDto>.Fail(
+                StatusCodes.Status400BadRequest,
+                "SETTINGS_INVALID",
+                "Bad Request",
+                "Settings must be a JSON object."));
+        }
+
+        var normalized = JsonSerializer.Serialize(new
+        {
+            ruleSet,
+            turnTimeoutMs
+        });
+
+        return (normalized, null);
     }
 
     private async Task<GamingOutcome<RoomDto>> JoinCoreAsync(
@@ -526,9 +669,13 @@ internal sealed class RoomService(
             join u in db.Users.AsNoTracking() on p.UserId equals u.Id
             where roomIds.Contains(p.RoomId)
             orderby p.SeatIndex
-            select new { p.RoomId, Dto = new RoomParticipantDto(
-                u.Id, u.Username, u.DisplayName, u.AvatarKey, u.AvatarVersion,
-                p.SeatIndex, p.IsReady, p.JoinedAt) })
+            select new
+            {
+                p.RoomId,
+                Dto = new RoomParticipantDto(
+                    u.Id, u.Username, u.DisplayName, u.AvatarKey, u.AvatarVersion,
+                    p.SeatIndex, p.IsReady, p.JoinedAt)
+            })
             .ToListAsync(ct);
 
         return rows.GroupBy(r => r.RoomId).ToDictionary(g => g.Key, g => g.Select(x => x.Dto).ToList());

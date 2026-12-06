@@ -19,43 +19,65 @@ internal static class GamingDtoProjections
         Guid matchId,
         CancellationToken ct)
     {
-        var row = await (
-            from m in db.GameMatches.AsNoTracking()
-            join s in db.ChessGameStates.AsNoTracking() on m.Id equals s.MatchId
-            where m.Id == matchId
-            select new { m, s }).SingleOrDefaultAsync(ct);
+        var match = await db.GameMatches.AsNoTracking()
+            .SingleOrDefaultAsync(m => m.Id == matchId, ct);
 
-        if (row is null) return null;
+        if (match is null) return null;
+
+        if (match.GameType == GameType.Domino)
+        {
+            return new MatchDto(
+                match.Id,
+                match.RoomId,
+                (short)match.GameType,
+                (short)match.Status,
+                match.PlayerOneId,
+                match.PlayerTwoId,
+                match.CurrentTurnUserId,
+                match.MoveCount,
+                match.IsSettled,
+                match.StartedAt,
+                match.EndedAt,
+                CurrentFen: string.Empty,
+                IsCheck: false,
+                DrawOfferedByUserId: null,
+                Clock: null);
+        }
+
+        var state = await db.ChessGameStates.AsNoTracking()
+            .SingleOrDefaultAsync(s => s.MatchId == matchId, ct);
+
+        if (state is null) return null;
 
         var now = clock.UtcNow.UtcDateTime;
-        var elapsed = ChessClock.ElapsedMs(row.s.LastMoveAt, now);
-        var whiteTurn = row.m.CurrentTurnUserId == row.m.PlayerOneId;
-        var blackTurn = row.m.CurrentTurnUserId == row.m.PlayerTwoId;
-        var active = row.m.Status == MatchStatus.Active;
+        var elapsed = ChessClock.ElapsedMs(state.LastMoveAt, now);
+        var whiteTurn = match.CurrentTurnUserId == match.PlayerOneId;
+        var blackTurn = match.CurrentTurnUserId == match.PlayerTwoId;
+        var active = match.Status == MatchStatus.Active;
 
         var clockDto = new MatchClockDto(
-            row.s.WhiteTimeRemainingMs,
-            row.s.BlackTimeRemainingMs,
-            row.s.LastMoveAt,
+            state.WhiteTimeRemainingMs,
+            state.BlackTimeRemainingMs,
+            state.LastMoveAt,
             now,
-            ChessClock.LiveRemainingMs(active && whiteTurn, row.s.WhiteTimeRemainingMs, elapsed),
-            ChessClock.LiveRemainingMs(active && blackTurn, row.s.BlackTimeRemainingMs, elapsed));
+            ChessClock.LiveRemainingMs(active && whiteTurn, state.WhiteTimeRemainingMs, elapsed),
+            ChessClock.LiveRemainingMs(active && blackTurn, state.BlackTimeRemainingMs, elapsed));
 
         return new MatchDto(
-            row.m.Id,
-            row.m.RoomId,
-            (short)row.m.GameType,
-            (short)row.m.Status,
-            row.m.PlayerOneId,
-            row.m.PlayerTwoId,
-            row.m.CurrentTurnUserId,
-            row.m.MoveCount,
-            row.m.IsSettled,
-            row.m.StartedAt,
-            row.m.EndedAt,
-            row.s.CurrentFen,
-            row.s.IsCheck,
-            row.s.DrawOfferedByUserId,
+            match.Id,
+            match.RoomId,
+            (short)match.GameType,
+            (short)match.Status,
+            match.PlayerOneId,
+            match.PlayerTwoId,
+            match.CurrentTurnUserId,
+            match.MoveCount,
+            match.IsSettled,
+            match.StartedAt,
+            match.EndedAt,
+            state.CurrentFen,
+            state.IsCheck,
+            state.DrawOfferedByUserId,
             clockDto);
     }
 
