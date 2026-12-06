@@ -2,6 +2,7 @@ using FluentValidation;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Qahwa.Modules.Gaming.Chess;
+using Qahwa.Modules.Gaming.Domino;
 
 namespace Qahwa.Modules.Gaming;
 
@@ -15,6 +16,7 @@ public static class ModuleServiceCollectionExtensions
     public static IServiceCollection AddGamingModule(this IServiceCollection services)
     {
         services.TryAddSingleton<IChessEngine, GeraChessEngine>();
+        services.TryAddSingleton<IDominoEngine, DominoEngine>();
         services.AddScoped<RoomService>();
         services.AddScoped<MatchService>();
         services.AddSingleton<GamingCleanupWorker>();
