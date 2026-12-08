@@ -27,7 +27,20 @@ public sealed class ProgressionOptions
 
     /// <summary>Disabled by integration tests that drive the sweeper explicitly.</summary>
     public bool SweeperEnabled { get; set; } = true;
+
+    /// <summary>Once-per-UTC-day XP award (Phase 9 WS4), clamped to 0..1000. Default 25.</summary>
+    public int DailyBonusXp { get; set; } = 25;
 }
+
+/// <summary>POST /api/progression/daily-bonus success payload.</summary>
+public sealed record DailyBonusDto(
+    int XpAwarded,
+    long TotalXp,
+    int PlayerLevel,
+    DateTime NextAvailableAt);
+
+/// <summary>Post-commit SignalR payload: <c>dailyBonusClaimed</c>.</summary>
+public sealed record DailyBonusClaimedEvent(int XpAwarded, long TotalXp, int PlayerLevel);
 
 /// <summary>Outcome of one <see cref="ISettlementService.SettleMatchAsync"/> call.</summary>
 public enum SettlementStatus
@@ -120,6 +133,25 @@ public sealed record ProgressionMeDto(
     int TotalDraws,
     int TotalGamesPlayed,
     DateTime UpdatedAt,
+    IReadOnlyList<RatingSummaryDto> Ratings);
+
+/// <summary>
+/// Public statistics of another player (<c>GET /api/progression/users/{username}</c>). Deliberately
+/// excludes account data (email, sessions, ledger) — only level, XP total and per-game ratings.
+/// </summary>
+public sealed record ProgressionUserDto(
+    Guid UserId,
+    string Username,
+    string DisplayName,
+    string? AvatarKey,
+    int AvatarVersion,
+    int PlayerLevel,
+    string? Title,
+    long TotalXp,
+    int TotalWins,
+    int TotalLosses,
+    int TotalDraws,
+    int TotalGamesPlayed,
     IReadOnlyList<RatingSummaryDto> Ratings);
 
 public sealed record LeaderboardEntryDto(

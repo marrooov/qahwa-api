@@ -19,6 +19,7 @@ public static class ModuleServiceCollectionExtensions
         services.Configure<ProgressionOptions>(configuration.GetSection(ProgressionOptions.SectionName));
         services.AddScoped<ISettlementService, SettlementService>();
         services.AddScoped<ProgressionReadService>();
+        services.AddScoped<DailyBonusService>();
         services.AddTransient<IDomainEventHandler<MatchEndedDomainEvent>, MatchEndedSettlementHandler>();
         // Singleton so integration tests can resolve it and drive SweepOnceAsync explicitly
         // (the periodic timer is off in tests via Progression:SweeperEnabled, mirroring Gaming).

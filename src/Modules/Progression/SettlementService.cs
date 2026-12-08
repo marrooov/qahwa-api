@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging;
 using Npgsql;
+using Qahwa.BuildingBlocks.DomainEvents;
 using Qahwa.BuildingBlocks.Time;
 using Qahwa.Infrastructure.Persistence;
 using Qahwa.Infrastructure.Persistence.Entities;
@@ -34,6 +35,7 @@ internal sealed class SettlementService(
     QahwaDbContext db,
     IClock clock,
     IProgressionRealtimeNotifier notifier,
+    IDomainEventPublisher domainEvents,
     ILogger<SettlementService> logger) : ISettlementService
 {
     private const int MaxAttempts = 4; // 1 initial + up to 3 retries (spec WS1)
@@ -239,6 +241,8 @@ internal sealed class SettlementService(
         {
             levelUp = new LevelUpEvent(p1, oldLevel, newLevel, newLevelTitle);
             await notifier.NotifyUserAsync(p1, "levelUp", levelUp, ct);
+            await domainEvents.PublishAsync(
+                new LevelUpDomainEvent(p1, oldLevel, newLevel, newLevelTitle, clock.UtcNow), ct);
         }
 
         var oldLevel2 = stat2.PlayerLevel;
@@ -249,6 +253,8 @@ internal sealed class SettlementService(
                 p2, oldLevel2, newLevel2, levels.FirstOrDefault(l => l.Level == newLevel2)?.Title);
             levelUp ??= levelUp2;
             await notifier.NotifyUserAsync(p2, "levelUp", levelUp2, ct);
+            await domainEvents.PublishAsync(
+                new LevelUpDomainEvent(p2, oldLevel2, newLevel2, levelUp2.Title, clock.UtcNow), ct);
         }
 
         logger.LogInformation(

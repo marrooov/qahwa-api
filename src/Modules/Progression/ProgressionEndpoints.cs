@@ -17,9 +17,11 @@ public static class ProgressionEndpoints
     {
         var progression = app.MapGroup("/api/progression").RequireAuthorization().RequireRateLimiting("auth");
         progression.MapGet("/me", GetMe);
+        progression.MapGet("/users/{username}", GetUser);
         progression.MapGet("/levels", GetLevels);
         progression.MapGet("/leaderboard", GetLeaderboard);
         progression.MapGet("/me/transactions", GetTransactions);
+        progression.MapPost("/daily-bonus", ClaimDailyBonus);
 
         // Spec §5.8: participant-only result reads, registered by Progression (the settlement
         // authority) on the matches route.
@@ -36,6 +38,19 @@ public static class ProgressionEndpoints
     {
         if (!TryUserId(principal, out var callerId)) return Unauthorized();
         var outcome = await service.GetMeAsync(callerId, ct);
+        return outcome.IsSuccess ? Results.Ok(outcome.Value) : Problem(outcome);
+    }
+
+    private static async Task<IResult> GetUser(
+        string username,
+        ClaimsPrincipal principal,
+        ProgressionReadService service,
+        CancellationToken ct)
+    {
+        if (!TryUserId(principal, out var callerId)) return Unauthorized();
+        if (string.IsNullOrWhiteSpace(username) || username.Length > 32) return BadRequest("USERNAME_INVALID");
+
+        var outcome = await service.GetUserAsync(callerId, username, ct);
         return outcome.IsSuccess ? Results.Ok(outcome.Value) : Problem(outcome);
     }
 
@@ -71,6 +86,28 @@ public static class ProgressionEndpoints
         if (!TryUserId(principal, out var callerId)) return Unauthorized();
         var outcome = await service.GetTransactionsAsync(
             callerId, Math.Clamp(limit ?? 50, 1, 200), Math.Max(0, offset ?? 0), ct);
+        return outcome.IsSuccess ? Results.Ok(outcome.Value) : Problem(outcome);
+    }
+
+    private static async Task<IResult> ClaimDailyBonus(
+        ClaimsPrincipal principal,
+        DailyBonusService service,
+        CancellationToken ct)
+    {
+        if (!TryUserId(principal, out var callerId)) return Unauthorized();
+        var outcome = await service.ClaimAsync(callerId, ct);
+
+        if (outcome.StatusCode == StatusCodes.Status409Conflict && outcome.Value is DailyBonusDto claimed)
+        {
+            return Results.Json(new
+            {
+                code = outcome.Code,
+                totalXp = claimed.TotalXp,
+                playerLevel = claimed.PlayerLevel,
+                nextAvailableAt = claimed.NextAvailableAt,
+            }, statusCode: StatusCodes.Status409Conflict);
+        }
+
         return outcome.IsSuccess ? Results.Ok(outcome.Value) : Problem(outcome);
     }
 

@@ -19,3 +19,14 @@ Ordered upgrade scripts for an **already-initialized** database.
 
 The runner stores a SHA-256 checksum of each script. If an already-applied script's content
 changes, the runner fails fast instead of silently diverging from the recorded history.
+
+## Least privilege
+
+The application role (`qahwa_app`) has no DDL rights, so the runner's startup path only **reads**
+history when the database is already migrated (`to_regclass` probe, applied versions, checksums).
+DDL runs solely when `qahwa_schema_migrations` does not exist yet — that requires the schema owner,
+and a `qahwa_app`-owned attempt fails fast with SQLSTATE `42501` plus remediation.
+
+Run `0000_create_migration_history.sql` out-of-band as the owner (it also `GRANT`s the application
+role `SELECT, INSERT, UPDATE, DELETE` on the history table) before starting the API, or set
+`Database:ApplyMigrationsOnStartup=false` and apply the scripts yourself.

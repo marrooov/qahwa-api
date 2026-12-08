@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
+using Qahwa.BuildingBlocks.DomainEvents;
 using Qahwa.BuildingBlocks.Time;
 using Qahwa.Infrastructure.Persistence;
 using Qahwa.Infrastructure.Persistence.Entities;
@@ -11,7 +12,7 @@ public sealed record SocialOutcome<T>(int StatusCode, T? Value = default, string
     public bool IsSuccess => StatusCode is >= 200 and < 300;
 }
 
-public sealed class SocialService(QahwaDbContext db, IClock clock)
+public sealed class SocialService(QahwaDbContext db, IClock clock, IDomainEventPublisher domainEvents)
 {
     public async Task<SocialOutcome<FriendRequestDto>> SendFriendRequestAsync(
         Guid callerId,
@@ -74,6 +75,10 @@ public sealed class SocialService(QahwaDbContext db, IClock clock)
             return Fail<FriendRequestDto>(StatusCodes.Status409Conflict, "Conflict", "An active friend request already exists between these users.");
         }
 
+        // Phase 9: Notifications reacts to the committed request without a module reference.
+        await domainEvents.PublishAsync(
+            new FriendRequestSentDomainEvent(callerId, target.Id, entity.Id, clock.UtcNow), ct);
+
         var callerUsername = await db.Users.AsNoTracking()
             .Where(u => u.Id == callerId)
             .Select(u => u.Username)
@@ -130,6 +135,9 @@ public sealed class SocialService(QahwaDbContext db, IClock clock)
 
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
+
+        await domainEvents.PublishAsync(
+            new FriendRequestAcceptedDomainEvent(req.RequesterId, req.AddresseeId, req.Id, clock.UtcNow), ct);
 
         var dto = await LoadRequestDtoAsync(req.Id, ct);
         return new SocialOutcome<FriendRequestDto>(StatusCodes.Status200OK, dto);

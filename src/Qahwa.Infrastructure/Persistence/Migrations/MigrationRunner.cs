@@ -2,12 +2,18 @@ using System.Security.Cryptography;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Npgsql;
 
 namespace Qahwa.Infrastructure.Persistence.Migrations;
 
 /// <summary>
 /// Applies ordered SQL upgrade scripts from database/migrations/ and records them in
 /// qahwa_schema_migrations. Separate from EF (no EF migrations) and from database/init/.
+///
+/// Least privilege: the application role (qahwa_app) has no DDL rights, so an
+/// already-migrated database is handled by READING history only. DDL runs solely when the
+/// history table does not exist yet (uninitialized database); that path needs owner rights,
+/// fails with SQLSTATE 42501, and is turned into a fail-fast by the startup host.
 /// </summary>
 public sealed class MigrationRunner
 {
@@ -38,7 +44,7 @@ public sealed class MigrationRunner
     /// <summary>Applies all pending migrations. Returns the versions applied in this run.</summary>
     public async Task<IReadOnlyList<string>> ApplyPendingAsync(CancellationToken cancellationToken = default)
     {
-        await EnsureHistoryTableAsync(cancellationToken);
+        await EnsureHistoryUsableAsync(cancellationToken);
 
         var applied = await _db.Database
             .SqlQuery<string>($"SELECT version AS Value FROM qahwa_schema_migrations")
@@ -76,7 +82,7 @@ public sealed class MigrationRunner
     /// <summary>Fails if an already-applied script's content changed since it was recorded.</summary>
     public async Task VerifyChecksumsAsync(CancellationToken cancellationToken = default)
     {
-        await EnsureHistoryTableAsync(cancellationToken);
+        await EnsureHistoryUsableAsync(cancellationToken);
 
         var recorded = await _db.Database.SqlQuery<MigrationRecord>(
             $"SELECT version AS \"Version\", script_name AS \"ScriptName\", checksum AS \"Checksum\" FROM qahwa_schema_migrations")
@@ -99,8 +105,33 @@ public sealed class MigrationRunner
         }
     }
 
-    private async Task EnsureHistoryTableAsync(CancellationToken cancellationToken)
+    /// <summary>
+    /// Guarantees migration history is usable by the current role WITHOUT issuing DDL when
+    /// the history table already exists.
+    ///
+    /// PostgreSQL checks ACLs before existence, so even an <c>IF NOT EXISTS</c> statement
+    /// fails with 42501 under the least-privileged application role. A fully migrated database
+    /// must therefore start by reading only; DDL is reserved for the uninitialized-database
+    /// path, which requires owner rights (and fails fast with a remediation under qahwa_app).
+    /// </summary>
+    private async Task EnsureHistoryUsableAsync(CancellationToken cancellationToken)
     {
+        // to_regclass resolves the unqualified name exactly like the SELECTs below and needs no
+        // table privilege: NULL = history table missing (create it); non-NULL = present (a
+        // missing SELECT grant then surfaces as 42501 from the queries that follow).
+        var history = await _db.Database
+            .SqlQuery<string>($"SELECT COALESCE(to_regclass('qahwa_schema_migrations')::text, '') AS \"Value\"")
+            .ToListAsync(cancellationToken);
+        if (history.Count > 0 && history[0].Length > 0) return;
+
+        // Uninitialized database: create the schema, the users stub and the history table.
+        await _db.Database.ExecuteSqlRawAsync(
+            "CREATE SCHEMA IF NOT EXISTS qahwa AUTHORIZATION qahwa_admin;", cancellationToken);
+
+        // Stub qahwa.users so migrations with FKs to it can run on fresh scratch databases.
+        await _db.Database.ExecuteSqlRawAsync(
+            "CREATE TABLE IF NOT EXISTS qahwa.users (id uuid PRIMARY KEY);", cancellationToken);
+
         await _db.Database.ExecuteSqlRawAsync(
             """
             CREATE TABLE IF NOT EXISTS qahwa_schema_migrations (
@@ -111,6 +142,25 @@ public sealed class MigrationRunner
                 applied_by     text        NOT NULL DEFAULT current_user
             );
             """, cancellationToken);
+
+        // Whoever creates the history table makes it readable by the application role, so a
+        // database initialized by a non-owner superuser still starts. Mirrors the grant in
+        // database/migrations/0000_create_migration_history.sql (owner-run bootstrap).
+        // A failure here is not fatal: the first SELECT against history fails loudly instead.
+        try
+        {
+            await _db.Database.ExecuteSqlRawAsync(
+                "GRANT SELECT, INSERT, UPDATE, DELETE ON qahwa_schema_migrations TO qahwa_app;",
+                cancellationToken);
+        }
+        catch (PostgresException ex) when (ex.SqlState is
+            PostgresErrorCodes.UndefinedObject or PostgresErrorCodes.InsufficientPrivilege)
+        {
+            _logger.LogWarning(ex,
+                "Migration history was created but could not be granted to qahwa_app; " +
+                "history verification under the application role will fail until the table owner runs: " +
+                "GRANT SELECT, INSERT, UPDATE, DELETE ON qahwa_schema_migrations TO qahwa_app;");
+        }
     }
 
     private List<MigrationScript> LoadScripts()

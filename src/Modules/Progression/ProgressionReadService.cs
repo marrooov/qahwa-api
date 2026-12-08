@@ -57,6 +57,65 @@ internal sealed class ProgressionReadService(QahwaDbContext db)
         return new ProgressionOutcome<ProgressionMeDto>(200, dto);
     }
 
+    /// <summary>
+    /// Public statistics for another player. An unknown username and a block in either direction
+    /// both answer <c>404 USER_NOT_FOUND</c>, so the endpoint is not an account-existence oracle.
+    /// </summary>
+    public async Task<ProgressionOutcome<ProgressionUserDto>> GetUserAsync(
+        Guid callerId, string username, CancellationToken ct)
+    {
+        var normalized = username.Trim().ToLowerInvariant();
+        var user = await db.Users.AsNoTracking()
+            .SingleOrDefaultAsync(u => u.NormalizedUsername == normalized, ct);
+
+        if (user is null || await IsBlockedAsync(callerId, user.Id, ct))
+            return ProgressionOutcome<ProgressionUserDto>.Fail(
+                404, "USER_NOT_FOUND", "Not Found", "The user does not exist or is not visible to you.");
+
+        var statistics = await db.PlayerStatistics.AsNoTracking()
+            .SingleOrDefaultAsync(s => s.UserId == user.Id, ct);
+
+        var playerLevel = statistics?.PlayerLevel ?? 1;
+
+        var title = await db.LevelDefinitions.AsNoTracking()
+            .Where(l => l.Level <= playerLevel)
+            .OrderByDescending(l => l.Level)
+            .Select(l => l.Title)
+            .FirstOrDefaultAsync(ct);
+
+        var ratings = await db.GameRatings.AsNoTracking()
+            .Where(r => r.UserId == user.Id)
+            .OrderBy(r => r.GameType)
+            .ToListAsync(ct);
+
+        return new ProgressionOutcome<ProgressionUserDto>(200, new ProgressionUserDto(
+            user.Id,
+            user.Username,
+            user.DisplayName,
+            user.AvatarKey,
+            user.AvatarVersion,
+            playerLevel,
+            title,
+            statistics?.TotalXp ?? 0,
+            statistics?.TotalWins ?? 0,
+            statistics?.TotalLosses ?? 0,
+            statistics?.TotalDraws ?? 0,
+            statistics?.TotalGamesPlayed ?? 0,
+            ratings.Select(r => new RatingSummaryDto(
+                (GameType)r.GameType,
+                r.Rating,
+                r.PeakRating,
+                r.Wins,
+                r.Losses,
+                r.Draws,
+                r.GamesPlayed)).ToList()));
+    }
+
+    private Task<bool> IsBlockedAsync(Guid a, Guid b, CancellationToken ct) =>
+        db.BlockedUsers.AsNoTracking().AnyAsync(
+            x => (x.BlockerId == a && x.BlockedId == b) || (x.BlockerId == b && x.BlockedId == a),
+            ct);
+
     public async Task<IReadOnlyList<LevelDto>> GetLevelsAsync(CancellationToken ct)
     {
         var levels = await db.LevelDefinitions.AsNoTracking()

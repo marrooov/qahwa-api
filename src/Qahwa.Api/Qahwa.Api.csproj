@@ -30,6 +30,8 @@
     <ProjectReference Include="..\Modules\Messaging\Qahwa.Modules.Messaging.csproj" />
     <ProjectReference Include="..\Modules\Gaming\Qahwa.Modules.Gaming.csproj" />
     <ProjectReference Include="..\Modules\Progression\Qahwa.Modules.Progression.csproj" />
+    <ProjectReference Include="..\Modules\Notifications\Qahwa.Modules.Notifications.csproj" />
+    <ProjectReference Include="..\Modules\Admin\Qahwa.Modules.Admin.csproj" />
   </ItemGroup>
 
 </Project>

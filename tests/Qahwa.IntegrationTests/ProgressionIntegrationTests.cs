@@ -467,6 +467,48 @@ public class ProgressionIntegrationTests : IDisposable
     }
 
     [Fact]
+    public async Task User_stats_endpoint_serves_public_profile_and_masks_blocked_or_unknown_users()
+    {
+        var alice = await RegisterAndLoginAsync("prg_usr_a");
+        var bob = await RegisterAndLoginAsync("prg_usr_b");
+        using var aliceClient = CreateAuthedClient(alice.AccessToken);
+        using var bobClient = CreateAuthedClient(bob.AccessToken);
+
+        // Registration already creates level-1 statistics and both ratings.
+        var profile = (await aliceClient.GetFromJsonAsync<ProgressionUserDto>(
+            $"/api/progression/users/{bob.Username}", JsonOptions))!;
+        Assert.Equal(bob.UserId, profile.UserId);
+        Assert.Equal(bob.Username, profile.Username);
+        Assert.Equal(1, profile.PlayerLevel);
+        Assert.Equal("Newcomer", profile.Title);
+        Assert.Equal(0, profile.TotalXp);
+        Assert.Equal(0, profile.TotalGamesPlayed);
+        Assert.Equal(2, profile.Ratings.Count);
+        Assert.All(profile.Ratings, r => Assert.Equal(1200, r.Rating));
+
+        // Username lookup is case-insensitive, like login.
+        var upper = await aliceClient.GetAsync($"/api/progression/users/{bob.Username.ToUpperInvariant()}");
+        Assert.Equal(HttpStatusCode.OK, upper.StatusCode);
+
+        // Unknown username and hidden user share the same code — no existence oracle.
+        var unknown = await aliceClient.GetAsync("/api/progression/users/prg_does_not_exist");
+        Assert.Equal(HttpStatusCode.NotFound, unknown.StatusCode);
+        Assert.Equal("USER_NOT_FOUND", await ReadCodeAsync(unknown));
+
+        // A block hides the profile in both directions.
+        var block = await aliceClient.PostAsJsonAsync("/api/social/blocks", new { username = bob.Username });
+        Assert.True(block.IsSuccessStatusCode, $"block failed: {(int)block.StatusCode} {await block.Content.ReadAsStringAsync()}");
+
+        var hiddenByBlocker = await aliceClient.GetAsync($"/api/progression/users/{bob.Username}");
+        Assert.Equal(HttpStatusCode.NotFound, hiddenByBlocker.StatusCode);
+        Assert.Equal("USER_NOT_FOUND", await ReadCodeAsync(hiddenByBlocker));
+
+        var hiddenForTarget = await bobClient.GetAsync($"/api/progression/users/{alice.Username}");
+        Assert.Equal(HttpStatusCode.NotFound, hiddenForTarget.StatusCode);
+        Assert.Equal("USER_NOT_FOUND", await ReadCodeAsync(hiddenForTarget));
+    }
+
+    [Fact]
     public async Task Match_result_endpoint_enforces_participant_and_settlement_contract()
     {
         var alice = await RegisterAndLoginAsync("prg_res_w");
