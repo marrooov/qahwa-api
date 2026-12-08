@@ -29,4 +29,20 @@ public sealed class SignalRGamingRealtimeNotifier(
             logger.LogWarning(ex, "Failed to dispatch SignalR event {EventName} to group {Group}", eventName, group);
         }
     }
+    public async Task NotifyUserAsync(
+    Guid userId,
+    string eventName,
+    object payload,
+    CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            await hubContext.Clients.Group($"user:{userId:D}")
+                .SendAsync(eventName, payload, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Failed to dispatch SignalR event {EventName} to user {UserId}", eventName, userId);
+        }
+    }
 }

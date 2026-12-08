@@ -182,7 +182,7 @@ public class GamingIntegrationTests : IDisposable
     }
 
     [Fact]
-    public async Task Private_room_join_by_code_and_domino_501()
+    public async Task Private_room_join_by_code_and_domino_room_creation()
     {
         var alice = await RegisterAndLoginAsync("priv_a");
         var bob = await RegisterAndLoginAsync("priv_b");
@@ -199,8 +199,9 @@ public class GamingIntegrationTests : IDisposable
         var joined = await bobClient.PostAsJsonAsync("/api/rooms/join", new { roomCode = room.RoomCode });
         Assert.Equal(HttpStatusCode.OK, joined.StatusCode);
 
-        var domino = await aliceClient.PostAsJsonAsync("/api/rooms", new { gameType = 2, visibility = 1, settings = new { } });
-        Assert.Equal(HttpStatusCode.NotImplemented, domino.StatusCode);
+        // Domino rooms are supported in this phase; use a user with no active room.
+        var domino = await outsiderClient.PostAsJsonAsync("/api/rooms", new { gameType = 2, visibility = 1, settings = new { } });
+        Assert.Equal(HttpStatusCode.Created, domino.StatusCode);
 
         // Public listing never exposes codes, even to participants.
         var list = (await bobClient.GetFromJsonAsync<List<RoomDto>>("/api/rooms", JsonOptions))!;

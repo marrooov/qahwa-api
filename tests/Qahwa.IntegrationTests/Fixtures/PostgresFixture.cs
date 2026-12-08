@@ -1,4 +1,8 @@
 using DotNet.Testcontainers.Builders;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using Qahwa.Infrastructure.Persistence;
+using Qahwa.Infrastructure.Persistence.Migrations;
 using Testcontainers.PostgreSql;
 using Xunit;
 
@@ -38,6 +42,15 @@ public sealed class PostgresFixture : IAsyncLifetime
 
         await _container.StartAsync();
         ConnectionString = _container.GetConnectionString();
+
+        // Apply versioned migrations (e.g. 0001_matchmaking_queue.sql) so migration-only
+        // tables exist for schema-contract and matchmaking integration tests.
+        var options = new DbContextOptionsBuilder<QahwaDbContext>()
+            .UseNpgsql(ConnectionString)
+            .Options;
+        await using var db = new QahwaDbContext(options);
+        var runner = new MigrationRunner(db, NullLogger<MigrationRunner>.Instance, SchemaPaths.MigrationsDirectory);
+        await runner.ApplyPendingAsync();
     }
 
     public async Task DisposeAsync()

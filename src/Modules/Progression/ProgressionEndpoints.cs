@@ -17,6 +17,7 @@ public static class ProgressionEndpoints
     {
         var progression = app.MapGroup("/api/progression").RequireAuthorization().RequireRateLimiting("auth");
         progression.MapGet("/me", GetMe);
+        progression.MapGet("/users/{username}", GetUser);
         progression.MapGet("/levels", GetLevels);
         progression.MapGet("/leaderboard", GetLeaderboard);
         progression.MapGet("/me/transactions", GetTransactions);
@@ -36,6 +37,19 @@ public static class ProgressionEndpoints
     {
         if (!TryUserId(principal, out var callerId)) return Unauthorized();
         var outcome = await service.GetMeAsync(callerId, ct);
+        return outcome.IsSuccess ? Results.Ok(outcome.Value) : Problem(outcome);
+    }
+
+    private static async Task<IResult> GetUser(
+        string username,
+        ClaimsPrincipal principal,
+        ProgressionReadService service,
+        CancellationToken ct)
+    {
+        if (!TryUserId(principal, out var callerId)) return Unauthorized();
+        if (string.IsNullOrWhiteSpace(username) || username.Length > 32) return BadRequest("USERNAME_INVALID");
+
+        var outcome = await service.GetUserAsync(callerId, username, ct);
         return outcome.IsSuccess ? Results.Ok(outcome.Value) : Problem(outcome);
     }
 

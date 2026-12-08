@@ -34,6 +34,18 @@ public sealed class GamingOptions
 
     /// <summary>Default per-turn timeout for Domino matches in milliseconds. Default 60,000 ms.</summary>
     public int DominoTurnTimeoutMs { get; set; } = 60_000;
+
+    /// <summary>Matchmaking Elo window at zero wait time, in rating points. Default 100.</summary>
+    public int MatchmakingBaseEloWindow { get; set; } = 100;
+
+    /// <summary>Rating points added to the window per elapsed step. Default 50.</summary>
+    public int MatchmakingEloWindowStep { get; set; } = 50;
+
+    /// <summary>Seconds of queue time per window expansion step. Default 15.</summary>
+    public int MatchmakingEloWindowStepSeconds { get; set; } = 15;
+
+    /// <summary>Upper bound of the expanding window, in rating points. Default 1,000.</summary>
+    public int MatchmakingMaxEloWindow { get; set; } = 1_000;
 }
 
 /// <summary>
@@ -162,6 +174,33 @@ public sealed class PlayMoveRequestValidator : AbstractValidator<PlayMoveRequest
 }
 
 // ---------------------------------------------------------------------------
+// Matchmaking Contracts (WS3)
+// ---------------------------------------------------------------------------
+
+public sealed record JoinMatchmakingRequest(int GameType);
+
+public sealed class JoinMatchmakingRequestValidator : AbstractValidator<JoinMatchmakingRequest>
+{
+    public JoinMatchmakingRequestValidator()
+        => RuleFor(x => x.GameType)
+            .Must(t => t is 1 or 2)
+            .WithMessage("GameType must be 1 (Chess) or 2 (Domino).");
+}
+
+/// <summary>
+/// Returned by POST /api/matchmaking/join (200 OK when matched immediately, 202 Accepted when queued)
+/// and GET /api/matchmaking/status (200 OK).
+/// </summary>
+public sealed record MatchmakingStatusResponse(
+    bool InQueue,
+    bool Matched,
+    short? GameType,
+    DateTime? JoinedAt,
+    int? QueuePosition,
+    Guid? RoomId,
+    Guid? MatchId);
+
+// ---------------------------------------------------------------------------
 // Responses
 // ---------------------------------------------------------------------------
 
@@ -260,6 +299,7 @@ public interface IGamingRealtimeNotifier
 {
     Task NotifyRoomAsync(Guid roomId, string eventName, object payload, CancellationToken cancellationToken = default);
     Task NotifyMatchAsync(Guid matchId, string eventName, object payload, CancellationToken cancellationToken = default);
+    Task NotifyUserAsync(Guid userId, string eventName, object payload, CancellationToken cancellationToken = default);
 }
 
 public sealed record RoomStateUpdatedEvent(
@@ -267,6 +307,12 @@ public sealed record RoomStateUpdatedEvent(
     short Status,
     Guid? MatchId,
     IReadOnlyList<Guid> ParticipantIds);
+
+public sealed record MatchFoundEvent(
+    Guid RoomId,
+    Guid MatchId,
+    short GameType,
+    Guid OpponentUserId);
 
 public sealed record MatchStartedEvent(
     Guid MatchId,

@@ -122,6 +122,25 @@ public sealed record ProgressionMeDto(
     DateTime UpdatedAt,
     IReadOnlyList<RatingSummaryDto> Ratings);
 
+/// <summary>
+/// Public statistics of another player (<c>GET /api/progression/users/{username}</c>). Deliberately
+/// excludes account data (email, sessions, ledger) — only level, XP total and per-game ratings.
+/// </summary>
+public sealed record ProgressionUserDto(
+    Guid UserId,
+    string Username,
+    string DisplayName,
+    string? AvatarKey,
+    int AvatarVersion,
+    int PlayerLevel,
+    string? Title,
+    long TotalXp,
+    int TotalWins,
+    int TotalLosses,
+    int TotalDraws,
+    int TotalGamesPlayed,
+    IReadOnlyList<RatingSummaryDto> Ratings);
+
 public sealed record LeaderboardEntryDto(
     int Rank,
     Guid UserId,

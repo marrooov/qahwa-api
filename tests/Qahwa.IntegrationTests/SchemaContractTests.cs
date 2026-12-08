@@ -27,6 +27,8 @@ public class SchemaContractTests
         "domino_game_states", "match_moves", "match_results",
         "player_statistics", "game_ratings", "xp_transactions", "level_definitions",
     ];
+    /// <summary>Tables added by versioned SQL migrations (not in 01_schema.sql).</summary>
+    public static readonly string[] ExpectedMigrationTables = ["matchmaking_queue"];
 
     private readonly PostgresFixture _postgres;
 
@@ -56,8 +58,9 @@ public class SchemaContractTests
             ORDER BY table_name
             """);
 
-        Assert.Equal(ExpectedTables.OrderBy(t => t, StringComparer.Ordinal),
-            actual.OrderBy(t => t, StringComparer.Ordinal));
+        var expectedAll = ExpectedTables.Concat(ExpectedMigrationTables)
+            .OrderBy(t => t, StringComparer.Ordinal).ToList();
+        Assert.Equal(expectedAll, actual.OrderBy(t => t, StringComparer.Ordinal));
     }
 
     [Fact]
@@ -139,6 +142,68 @@ public class SchemaContractTests
     }
 
     [Fact]
+    public async Task Matchmaking_queue_migration_0001_has_expected_columns_index_and_grants()
+    {
+        var columns = await QueryStringsAsync("""
+            SELECT column_name || ':' || data_type
+            FROM information_schema.columns
+            WHERE table_schema = 'qahwa' AND table_name = 'matchmaking_queue'
+            ORDER BY ordinal_position
+            """);
+
+        Assert.Equal(
+            [
+                "user_id:uuid",
+                "game_type:smallint",
+                "joined_at:timestamp with time zone",
+            ],
+            columns);
+
+        var indexes = await QueryStringsAsync("""
+            SELECT indexname FROM pg_indexes
+            WHERE schemaname = 'qahwa' AND tablename = 'matchmaking_queue'
+            """);
+
+        Assert.Contains("ix_matchmaking_queue_game_joined", indexes);
+
+        // The FIFO scan is (game_type, joined_at ASC); assert the stored key order too.
+        var keyColumns = await QueryStringsAsync("""
+            SELECT a.attname
+            FROM pg_index ix
+            JOIN pg_class i ON i.oid = ix.indexrelid
+            JOIN LATERAL unnest(ix.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord) ON true
+            JOIN pg_attribute a ON a.attrelid = ix.indrelid AND a.attnum = k.attnum
+            WHERE i.relname = 'ix_matchmaking_queue_game_joined' AND k.attnum > 0
+            ORDER BY k.ord
+            """);
+
+        Assert.Equal(["game_type", "joined_at"], keyColumns);
+
+        // qahwa_app gets full DML on the queue (it is joined, polled and pruned).
+        var grants = await QueryStringsAsync("""
+            SELECT privilege_type
+            FROM information_schema.role_table_grants
+            WHERE table_schema = 'qahwa'
+              AND table_name = 'matchmaking_queue'
+              AND grantee = 'qahwa_app'
+            ORDER BY privilege_type
+            """);
+
+        Assert.Equal(["DELETE", "INSERT", "SELECT", "UPDATE"], grants);
+
+        // The user FK cascades with account deletion (queue rows are never orphans).
+        var deleteAction = await QueryStringsAsync("""
+            SELECT rc.delete_rule
+            FROM information_schema.referential_constraints rc
+            JOIN information_schema.table_constraints tc
+              ON tc.constraint_name = rc.constraint_name AND tc.constraint_schema = rc.constraint_schema
+            WHERE tc.table_schema = 'qahwa' AND tc.table_name = 'matchmaking_queue'
+            """);
+
+        Assert.Equal(["CASCADE"], deleteAction);
+    }
+
+    [Fact]
     public async Task Immutability_triggers_exist_on_ledger_tables()
     {
         // information_schema.triggers omits statement-level (TRUNCATE) triggers, so read pg_trigger.
@@ -170,8 +235,10 @@ public class SchemaContractTests
               AND privilege_type = 'SELECT'
             """);
 
-        Assert.True(ExpectedTables.All(granted.Contains),
-            $"qahwa_app lacks SELECT on: {string.Join(", ", ExpectedTables.Where(t => !granted.Contains(t)))}");
+        var missingTables = ExpectedTables.Concat(ExpectedMigrationTables)
+            .Where(t => !granted.Contains(t)).ToList();
+        Assert.True(missingTables.Count == 0,
+            $"qahwa_app lacks SELECT on: {string.Join(", ", missingTables)}");
     }
 
     [Fact]
@@ -193,7 +260,7 @@ public class SchemaContractTests
     [Fact]
     public async Task Canonical_schema_has_no_drift_from_ef_model_tables()
     {
-        // EF model (QahwaDbContext) must map exactly the canonical tables — no more, no less.
+        // EF model (QahwaDbContext) must map exactly the canonical plus migration tables.
         var options = new DbContextOptionsBuilder<QahwaDbContext>()
             .UseNpgsql(_postgres.ConnectionString)
             .Options;
@@ -206,8 +273,9 @@ public class SchemaContractTests
             .Distinct()
             .ToList();
 
-        Assert.Equal(ExpectedTables.OrderBy(t => t, StringComparer.Ordinal),
-            efTables.OrderBy(t => t, StringComparer.Ordinal));
+        var expectedAll = ExpectedTables.Concat(ExpectedMigrationTables)
+            .OrderBy(t => t, StringComparer.Ordinal).ToList();
+        Assert.Equal(expectedAll, efTables.OrderBy(t => t, StringComparer.Ordinal));
     }
 
     [Fact]

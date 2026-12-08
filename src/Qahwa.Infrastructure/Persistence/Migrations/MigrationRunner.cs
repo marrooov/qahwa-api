@@ -101,6 +101,15 @@ public sealed class MigrationRunner
 
     private async Task EnsureHistoryTableAsync(CancellationToken cancellationToken)
     {
+        // Ensure the qahwa schema exists before creating the history table.
+        // This is required because isolated test databases may not have the schema.
+        await _db.Database.ExecuteSqlRawAsync(
+            "CREATE SCHEMA IF NOT EXISTS qahwa AUTHORIZATION qahwa_admin;", cancellationToken);
+
+        // Stub qahwa.users so migrations with FKs to it can run on fresh scratch databases.
+        await _db.Database.ExecuteSqlRawAsync(
+            "CREATE TABLE IF NOT EXISTS qahwa.users (id uuid PRIMARY KEY);", cancellationToken);
+
         await _db.Database.ExecuteSqlRawAsync(
             """
             CREATE TABLE IF NOT EXISTS qahwa_schema_migrations (

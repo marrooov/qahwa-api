@@ -40,6 +40,11 @@ public static class GamingEndpoints
         matches.MapPost("/{id:guid}/draw/decline", DeclineDraw);
         matches.MapPost("/{id:guid}/resign", Resign);
 
+        var matchmaking = app.MapGroup("/api/matchmaking").RequireAuthorization().RequireRateLimiting("auth");
+        matchmaking.MapPost("/join", JoinMatchmaking);
+        matchmaking.MapDelete("/leave", LeaveMatchmaking);
+        matchmaking.MapGet("/status", GetMatchmakingStatus);
+
         return app;
     }
 
@@ -258,6 +263,46 @@ public static class GamingEndpoints
     {
         if (!TryUserId(principal, out var callerId)) return Unauthorized();
         var outcome = await service.ResignAsync(callerId, id, ct);
+        return outcome.IsSuccess ? Results.Ok(outcome.Value) : Problem(outcome);
+    }
+
+    private static async Task<IResult> JoinMatchmaking(
+        JoinMatchmakingRequest request,
+        ClaimsPrincipal principal,
+        IValidator<JoinMatchmakingRequest> validator,
+        MatchmakingService service,
+        CancellationToken ct)
+    {
+        if (!TryUserId(principal, out var callerId)) return Unauthorized();
+        var validation = await validator.ValidateAsync(request, ct);
+        if (!validation.IsValid) return Validation(validation);
+
+        var outcome = await service.JoinAsync(callerId, request.GameType, ct);
+        return outcome.StatusCode switch
+        {
+            StatusCodes.Status200OK => Results.Ok(outcome.Value),
+            StatusCodes.Status202Accepted => Results.Accepted(value: outcome.Value),
+            _ => Problem(outcome)
+        };
+    }
+
+    private static async Task<IResult> LeaveMatchmaking(
+        ClaimsPrincipal principal,
+        MatchmakingService service,
+        CancellationToken ct)
+    {
+        if (!TryUserId(principal, out var callerId)) return Unauthorized();
+        var outcome = await service.LeaveAsync(callerId, ct);
+        return outcome.IsSuccess ? Results.NoContent() : Problem(outcome);
+    }
+
+    private static async Task<IResult> GetMatchmakingStatus(
+        ClaimsPrincipal principal,
+        MatchmakingService service,
+        CancellationToken ct)
+    {
+        if (!TryUserId(principal, out var callerId)) return Unauthorized();
+        var outcome = await service.GetStatusAsync(callerId, ct);
         return outcome.IsSuccess ? Results.Ok(outcome.Value) : Problem(outcome);
     }
 

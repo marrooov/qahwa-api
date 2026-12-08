@@ -37,6 +37,7 @@ public class QahwaDbContext : DbContext
     public DbSet<GameRating> GameRatings => Set<GameRating>();
     public DbSet<XpTransaction> XpTransactions => Set<XpTransaction>();
     public DbSet<LevelDefinition> LevelDefinitions => Set<LevelDefinition>();
+    public DbSet<MatchmakingQueueEntry> MatchmakingQueue => Set<MatchmakingQueueEntry>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -440,6 +441,18 @@ public class QahwaDbContext : DbContext
                 .OnDelete(DeleteBehavior.Cascade).HasConstraintName("match_moves_match_id_fkey");
             e.HasOne(m => m.Player).WithMany().HasForeignKey(m => m.PlayerId)
                 .OnDelete(DeleteBehavior.Restrict).HasConstraintName("match_moves_player_id_fkey");
+        });
+
+        mb.Entity<MatchmakingQueueEntry>(e =>
+        {
+            e.ToTable("matchmaking_queue");
+            e.HasKey(q => q.UserId);
+            e.Property(q => q.UserId).ValueGeneratedNever();
+            e.Property(q => q.GameType).IsRequired().HasConversion<short>().HasColumnType("smallint");
+            e.Property(q => q.JoinedAt).IsRequired().HasColumnType("timestamp with time zone");
+            e.HasIndex(q => new { q.GameType, q.JoinedAt }).HasDatabaseName("ix_matchmaking_queue_game_joined");
+            e.HasOne(q => q.User).WithOne().HasForeignKey<MatchmakingQueueEntry>(q => q.UserId)
+                .OnDelete(DeleteBehavior.Cascade).HasConstraintName("matchmaking_queue_user_id_fkey");
         });
 
         mb.Entity<MatchResult>(e =>

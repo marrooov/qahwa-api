@@ -105,3 +105,10 @@ public class MatchResult
     public int P2XpAwarded { get; set; }
     public DateTime RecordedAt { get; set; }
 }
+public class MatchmakingQueueEntry
+{
+    public Guid UserId { get; set; }
+    public User? User { get; set; }
+    public GameType GameType { get; set; }
+    public DateTime JoinedAt { get; set; }
+}

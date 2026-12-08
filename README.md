@@ -1,6 +1,6 @@
 # Qahwa API
 
-Qahwa is a .NET 10 modular monolith for the Qahwa social gaming API. Identity, Profiles, Social, Messaging, Gaming (rooms + authoritative Chess) and Progression (match settlement, XP/levels/Elo) are implemented; Domino and Notifications remain future phases.
+Qahwa is a .NET 10 modular monolith for the Qahwa social gaming API. Identity, Profiles, Social, Messaging, Gaming (rooms, FIFO matchmaking, authoritative Chess and Dominoes) and Progression (match settlement, XP/levels/Elo, read APIs) are implemented; Notifications and email verification remain future phases.
 
 ## Solution layout
 
@@ -147,7 +147,7 @@ only; the hub is not a game transport.
 
 | Method | Path | Notes |
 |---|---|---|
-| `POST` | `/api/rooms` | `{ gameType, visibility, settings? }`; `gameType = 2` → `501`; host seats at 0 |
+| `POST` | `/api/rooms` | `{ gameType, visibility, settings? }`; `gameType = 1` (Chess) or `2` (Domino); host seats at 0 |
 | `GET` | `/api/rooms?gameType=&limit=&offset=` | Public waiting rooms, no room codes, pure read |
 | `GET` | `/api/rooms/{id}` | Participants only |
 | `POST` | `/api/rooms/join` | `{ roomCode }` (private rooms) |
@@ -248,6 +248,89 @@ Post-commit SignalR events on `user:{id}`: `matchSettled`
 `{ matchId, winnerUserId, loserUserId, isDraw, terminationReason, isAntiAbuse, p1RatingBefore/After,
 p2RatingBefore/After, p1XpAwarded, p2XpAwarded }` and `levelUp` `{ userId, oldLevel, newLevel, title }`.
 
+## Dominoes & Matchmaking (Phase 8)
+
+### Domino match play (`gameType = 2`)
+
+Domino rooms use the same room lifecycle as Chess. Play is authoritative and
+hidden-information safe: `domino_game_states` is **never** serialized to a client. Every read and
+mutation is projected through `DominoPlayerViewDto` (`ToPlayerView(viewerUserId)`), which contains
+only the caller's own hand, the opponent's **tile count**, the boneyard **count**, the open board
+chain and the two open ends.
+
+| Method | Path | Notes |
+|---|---|---|
+| `POST` | `/api/matches/{id}/moves` | `{ "move": "6|3>L" }` (left end), `6|3>R` (right end), `PASS` (draws from the boneyard first, then passes) |
+| `GET` | `/api/matches/{id}/domino` | Caller-specific `DominoPlayerViewDto`; non-participants `404` |
+
+`DominoMoveResponse` returns the resulting view, `nextTurnUserId`, and — when the match ended —
+`matchEnded`, `terminationReason` (`2` domino out, `3` blocked pips) and `winnerUserId`. Turn
+timeouts use `Gaming:DominoTurnTimeoutMs` (default 60 s, clamped 10 s–1 h, or the room's
+`settings.turnTimeoutMs`) and are enforced by `GamingCleanupWorker`. Settlement is the same atomic
+`IMatchSettlementService` path as Chess; Gaming still never writes `match_results`.
+
+```bash
+# Domino room → join → ready → start, then play a tile
+curl -s -X POST http://localhost:5148/api/rooms \
+  -H "Authorization: Bearer $ALICE" -H "Content-Type: application/json" \
+  -d '{"gameType":2,"visibility":1,"settings":{"turnTimeoutMs":60000}}'
+curl -s http://localhost:5148/api/matches/$MATCH_ID/domino -H "Authorization: Bearer $ALICE"
+curl -s -X POST http://localhost:5148/api/matches/$MATCH_ID/moves \
+  -H "Authorization: Bearer $ALICE" -H "Content-Type: application/json" -d '{"move":"6|3>L"}'
+```
+
+### Matchmaking (`/api/matchmaking`)
+
+| Method | Path | Notes |
+|---|---|---|
+| `POST` | `/api/matchmaking/join` | `{ gameType: 1\|2 }`; `200` with `{ matched: true, roomId, matchId }` when a pair forms, `202` with queue position when queued, `409 ALREADY_IN_QUEUE` / `ALREADY_IN_ROOM` |
+| `DELETE` | `/api/matchmaking/leave` | `204`, idempotent |
+| `GET` | `/api/matchmaking/status` | Queue position, or the active matchmaking room/match |
+
+Pairing runs in one transaction holding
+`pg_advisory_xact_lock(hashtextextended('qahwa:matchmaking:<gameType>', 0))`, so concurrent joins
+can never double-pair the same waiter. Order is FIFO by `joined_at`, but a pair only forms inside
+an Elo window that widens with waiting time: `Gaming:MatchmakingBaseEloWindow` (default `100`)
+plus `Gaming:MatchmakingEloWindowStep` (default `50`) per
+`Gaming:MatchmakingEloWindowStepSeconds` (default `15`) waited, capped at
+`Gaming:MatchmakingMaxEloWindow` (default `1000`). Blocked pairs (`blocked_users`, either
+direction) are never matched and stale queue rows are pruned. The winning transaction creates the
+room (`visibility = 2`), both participants, the match and the initial Chess/Domino state; real-time
+events are dispatched **after** commit.
+
+```bash
+curl -s -X POST http://localhost:5148/api/matchmaking/join \
+  -H "Authorization: Bearer $ALICE" -H "Content-Type: application/json" -d '{"gameType":2}'
+curl -s http://localhost:5148/api/matchmaking/status -H "Authorization: Bearer $ALICE"
+curl -s -X DELETE http://localhost:5148/api/matchmaking/leave -H "Authorization: Bearer $ALICE"
+```
+
+### Post-commit SignalR events (Phase 8)
+
+- `matchFound` → `user:{id}`: `{ roomId, matchId, gameType, opponentUserId }`
+- `dominoMovePlayed` → `match:{id}`: `{ matchId, moveNumber, playerId, moveNotation, boardChain, leftOpenEnd, rightOpenEnd, boneyardCount, playerOneTileCount, playerTwoTileCount, nextTurnUserId, serverTimeUtc }` — counts only, never hidden tile values
+
+`matchStarted`, `matchEnded`, `matchSettled` and `levelUp` are shared with Chess.
+
+### Progression read addition
+
+`GET /api/progression/users/{username}` returns another player's public statistics and per-game
+ratings (`200`). An unknown username **or a block in either direction** answers
+`404 USER_NOT_FOUND`, so the endpoint cannot be used to probe accounts.
+
+```bash
+curl -s http://localhost:5148/api/progression/users/bob -H "Authorization: Bearer $ALICE"
+```
+
+### Migrations
+
+`database/migrations/0001_matchmaking_queue.sql` adds `qahwa.matchmaking_queue` (`user_id` PK →
+`users` `ON DELETE CASCADE`, `game_type` check `IN (1,2)`, `joined_at` default `NOW()`,
+`ix_matchmaking_queue_game_joined` on `(game_type, joined_at ASC)`, full DML grant to
+`qahwa_app`). Fresh databases still come only from `database/init/01_schema.sql`; existing
+databases apply pending scripts in filename order and record `version`, `script_name`, SHA-256
+`checksum` and `applied_at` in `qahwa_schema_migrations` (a changed checksum fails fast).
+
 ## Build and test
 
 ```powershell
@@ -266,5 +349,6 @@ Run the SQL verification scripts only against a disposable database:
 
 ## Remaining phases
 
-Dominoes plus matchmaking, Notifications (persistent feed and push), and email-OTP/admin flows are
-added in future phases. Domino and notifications do not yet have independent module projects.
+Notifications (persistent feed and push) and account verification (email OTP plus the admin
+flows) are the next phases. Neither has an independent module project yet; Gaming already hosts
+both game engines.
