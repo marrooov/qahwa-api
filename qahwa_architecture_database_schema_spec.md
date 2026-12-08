@@ -12,6 +12,8 @@
 
 > **Revision 2.7 — Phase 8 Dominoes & Matchmaking:** The Gaming module implements authoritative Double-Six dominoes (`game_type = 2`) with `DominoEngine.ToPlayerView(state, viewerUserId)` as the only serialization path: clients receive their own hand, the opponent's tile *count*, the boneyard *count*, the open board chain and both open ends — never hidden tile values or boneyard order. Domino match play reuses the room lifecycle, server-owned turn timeouts (`Gaming:DominoTurnTimeoutMs`, clamped 10 s–1 h) swept by the unified cleanup worker, and the Phase 7 atomic, idempotent settlement bridge, so Gaming still never writes `match_results`. FIFO matchmaking (`POST/DELETE/GET /api/matchmaking/{join,leave,status}`) serializes pairing with `pg_advisory_xact_lock(hashtextextended('qahwa:matchmaking:<gameType>', 0))`, excludes blocked pairs in either direction, prunes stale queue rows, and pairs only inside an Elo window that expands with queue time (`MatchmakingBaseEloWindow` 100 + 50 per 15 s, capped at 1000) before creating room, participants, match and initial game state in one transaction and dispatching `matchFound`/`matchStarted` post-commit. Schema growth ships as the ordered migration `database/migrations/0001_matchmaking_queue.sql` (idempotent DDL, `(game_type, joined_at ASC)` index, full DML grant to `qahwa_app`) recorded with a SHA-256 checksum in `qahwa_schema_migrations`; `database/init/01_schema.sql` is untouched. Progression gains `GET /api/progression/users/{username}` (public statistics, `404 USER_NOT_FOUND` for unknown users *and* for blocks in either direction). See §7. This revision does not change the canonical SQL DDL block in §3.
 
+> **Revision 2.8 — Phase 9 Notifications, Email OTP, Admin & Daily Bonus:** The Notifications module consumes post-commit domain events from Social (`FriendRequestSentDomainEvent`, `FriendRequestAcceptedDomainEvent`), Gaming (`RoomInvitedDomainEvent`) and Progression (`LevelUpDomainEvent`, plus the existing `MatchEndedDomainEvent`) to persist the five `notifications` types; handlers skip self-notifications, derive Type 4 from the `game_rooms.settings.outcome` bridge, and can never fail the primary operation. `GET /api/notifications` uses `id < before` keyset paging (limit 1–50) with actor identity joined from `users`; `unread-count`, idempotent owner-scoped single read (`404` for another user) and `read-all` (`200 { updated }`) are backed by post-commit `notificationCreated` / `notificationRead` / `notificationReadAll` pushes to `user:{id}`. Identity adds 6-digit email OTP (`verification_codes`, lowercase SHA-256 hash only, 10-minute expiry, 60-second resend cooldown with `429 OTP_RESEND_COOLDOWN`, five-attempt lockout, revoke-before-insert under `ux_verification_codes_active`), anti-enumerating password forgot (`202` always) and reset/change flows that revoke sessions and refresh tokens and abort live SignalR transports. `IEmailSender` selects SMTP when `Email:Smtp:Enabled`, a development file outbox otherwise, and fails with `503 EMAIL_NOT_CONFIGURED` in Production without SMTP. A config-based `admin` policy (`Admin:Usernames`, case-insensitive) gates stats, user search, force-verify and ledger-backed XP adjustment (advisory-locked, `[-10000,10000]`, `400 INSUFFICIENT_XP`). Progression adds the once-per-UTC-day `POST /api/progression/daily-bonus` (`Progression:DailyBonusXp`, default 25, clamped 0–1000, advisory-locked, `409 ALREADY_CLAIMED`, post-commit `dailyBonusClaimed`). Startup now applies pending migrations when `Database:ApplyMigrationsOnStartup` (default true) and always verifies checksums, retrying transient connection failures and failing fast with `CRITICAL` remediation on SQLSTATE `42501`. `POST /api/rooms/{id}/invite` (`202`) publishes `RoomInvitedDomainEvent` for Waiting/Ready non-matchmaking rooms. This revision does not change the canonical SQL DDL block in §3.
+
 > **Purpose:** This document serves as the single source of truth for AI IDE agents (Cursor, GitHub Copilot, Cline, Claude Code) implementing the **Qahwa** backend in **ASP.NET Core (.NET 8/10 LTS)** and **PostgreSQL 16**.
 
 ---
@@ -844,6 +846,7 @@ POST/DELETE; the hub only joins validated groups and answers `Ping`.
 | `POST` | `/api/rooms/{id}/leave` | Waiting rooms only; host transfers to the remaining participant, or the room becomes `Expired (4)` when empty |
 | `DELETE` | `/api/rooms/{id}` | Host only; forbidden while `status = 2` (InProgress) |
 | `POST` | `/api/rooms/{id}/start` | Host only; exactly 2 ready participants; creates match + chess state + `active_room_id` atomically |
+| `POST` | `/api/rooms/{id}/invite` | Since Rev 2.8: `{ username }`; caller must be a participant (`404`), room Waiting/Ready and not matchmaking (`409`), invitee exists (`404`), not self (`400`), not blocked (`409`), not already in room (`409 ALREADY_IN_ROOM`), room not full (`409`); returns `202` and publishes `RoomInvitedDomainEvent` post-commit (no row written here) |
 
 All room mutations acquire `SELECT ... FOR UPDATE` on the `game_rooms` row inside their
 transaction. Non-participants addressing a room by id always receive `404`.
@@ -1152,3 +1155,128 @@ concurrent joins never double-pairing, post-commit `matchFound` delivery, domino
 `GET /api/progression/users/{username}` incl. case-insensitive lookup and bidirectional block
 masking, plus the migration column/index/grant/cascade contract. Architecture: unchanged
 module-boundary rules (zero module-to-module references).
+
+## 8. Phase 9 — Notifications, Email OTP, Admin & Daily Bonus (Revision 2.8)
+
+### 8.1 Scope
+
+The `Qahwa.Modules.Notifications` project joins the modular monolith (referencing only
+`Qahwa.BuildingBlocks` and `Qahwa.Infrastructure`). Identity gains email verification and password
+lifecycle endpoints; a config-gated Admin module and the Progression daily bonus complete the
+phase. No table, column, index or grant is added — `notifications`, `verification_codes` and
+`xp_transactions` already exist in §3 with the required DML grants.
+
+### 8.2 Notifications
+
+Domain events (published post-commit, consumed without module-to-module references):
+
+| Event | Publisher | Notification |
+|---|---|---|
+| `FriendRequestSentDomainEvent` | Social | Type `1` to the addressee, actor = requester |
+| `FriendRequestAcceptedDomainEvent` | Social | Type `2` to the requester, actor = addressee |
+| `RoomInvitedDomainEvent` | Gaming | Type `3` to the invitee, actor = inviter, payload `{ roomId, roomCode, gameType }` |
+| `MatchEndedDomainEvent` | Gaming | Type `4` to **both** participants; winner/draw/termination from `game_rooms.settings.outcome` |
+| `LevelUpDomainEvent` | Progression settlement | Type `5` to the player, payload `{ oldLevel, newLevel, title }` |
+
+Handlers are triggered only after the primary transaction committed, never notify a user about
+their own action, and are wrapped so notification failures are logged and never fail the
+originating operation. `payload` is always a JSON object (schema check).
+
+HTTP surface (authenticated, `auth` rate limit):
+
+| Method | Path | Contract |
+|---|---|---|
+| `GET` | `/api/notifications?before=&limit=20` | Keyset `id < before`, newest first, `limit` clamped `1..50`; `200 { items, unreadCount, hasMore }`; items include `actorUsername`/`actorAvatarKey` |
+| `GET` | `/api/notifications/unread-count` | `200 { count }` |
+| `POST` | `/api/notifications/{id}/read` | Owner only; idempotent `204`; `404` when missing or owned by another user |
+| `POST` | `/api/notifications/read-all` | `200 { updated }`; sets `is_read = true, read_at = now` |
+
+Post-commit SignalR pushes to `user:{id}`: `notificationCreated { id, type, actorId,
+actorUsername, payload, createdAt, unreadCount }`, `notificationRead { id, readAt,
+unreadCount }`, `notificationReadAll { updated, unreadCount: 0 }`.
+
+### 8.3 Email OTP (`verification_codes`)
+
+- Six numeric digits; only the lowercase 64-char SHA-256 hex digest is stored. Raw codes are
+  never persisted or logged.
+- Expiry 10 minutes via `IClock`. Purpose `1` = email verification, `2` = password reset.
+- Issuance runs in one transaction: a live code younger than 60 s → `429 OTP_RESEND_COOLDOWN`;
+  otherwise `UPDATE ... SET revoked_at = now()` for all active rows of the purpose **before**
+  inserting, with one `23505` retry backstop.
+- Consumption locks the live row `FOR UPDATE`: expired → `400 OTP_EXPIRED`; wrong → increments
+  `attempt_count`, commits, `400 OTP_INVALID`, revoking at five attempts; valid → `consumed_at`
+  is set in the same transaction as the caller's state change.
+
+| Method | Path | Contract |
+|---|---|---|
+| `POST` | `/api/auth/verification/email/request` | Authenticated; already verified → `200` no-op, else `202` |
+| `POST` | `/api/auth/verification/email/confirm` | `{ code }`; sets `users.email_verified = true`, `204` |
+| `POST` | `/api/auth/password/forgot` | Anonymous; `{ identifier }`; always `202` (anti-enumeration) |
+| `POST` | `/api/auth/password/forgot/confirm` | Anonymous; `{ identifier, code, newPassword }`; updates the Argon2id hash, revokes **all** sessions and refresh tokens, aborts live SignalR transports, `204` |
+| `POST` | `/api/auth/password/change` | Authenticated; `{ currentPassword, newPassword }`; wrong current → `400`; revokes all **other** sessions/refresh tokens and their transports, keeps the caller's session, `204` |
+
+`IEmailSender` lives in Infrastructure: SMTP when `Email:Smtp:Enabled` and `Host` are set, a
+development file outbox (`Email:DevOutboxPath`, default `%TEMP%/qahwa-email-outbox`) otherwise in
+Development, and `503 EMAIL_NOT_CONFIGURED` in Production without SMTP. Integration tests replace
+it with an in-memory capture.
+
+### 8.4 Config-based admin (`admin` policy)
+
+`AdminAuthorizationHandler` matches `ClaimTypes.Name` / `username` against `Admin:Usernames`
+(case-insensitive). Every endpoint below requires the policy and the `auth` rate limit; non-admins
+receive `403`.
+
+| Method | Path | Contract |
+|---|---|---|
+| `GET` | `/api/admin/stats` | `{ users, activeMatches, unsettledMatches, notificationsUnread, matchesToday, otpCodesLive }` |
+| `GET` | `/api/admin/users?query=&limit=&offset=` | Substring search on `normalized_username` / `display_name`; items carry level, XP and ratings |
+| `POST` | `/api/admin/users/{id}/verify-email` | `204`; `404` unknown; structured `[Audit]` log |
+| `POST` | `/api/admin/users/{id}/xp` | `{ delta, reason }`; `delta ∈ [-10000, 10000]` and non-zero, non-empty reason; per-user `pg_advisory_xact_lock(hashtextextended('qahwa:xp:' || user_id, 0))`; ledger row `source_type = 5`, `match_id = NULL`; negative result → `400 INSUFFICIENT_XP`; `200 { totalXp, playerLevel, xpDelta }` + `[Audit]` |
+
+### 8.5 Daily bonus (Progression)
+
+`POST /api/progression/daily-bonus` awards `Progression:DailyBonusXp` (default 25, clamped
+`0..1000`) at most once per UTC day. A per-user `pg_advisory_xact_lock` serializes claims; the
+immutable `xp_transactions` row (`source_type = 4`, `match_id = NULL`) is the claim marker,
+checked with `created_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'`.
+Success returns `200 { xpAwarded, totalXp, playerLevel, nextAvailableAt }` and pushes
+`dailyBonusClaimed` post-commit; replay returns `409` with `code = ALREADY_CLAIMED` and
+`nextAvailableAt` (next UTC midnight).
+
+### 8.6 Startup migration runner
+
+Between `builder.Build()` and `app.Run()`, the API resolves a scoped `MigrationRunner`:
+
+- `Database:ApplyMigrationsOnStartup` (default `true`) → `ApplyPendingAsync()` before verification.
+- `VerifyChecksumsAsync()` always runs; transient PostgreSQL connection failures retry with
+  exponential backoff (six attempts).
+- The runner is written for the least-privileged application identity: the happy path performs
+  **reads only** (`to_regclass` probe of `qahwa_schema_migrations`, applied versions, checksums).
+  PostgreSQL checks ACLs before object existence, so an unconditional `CREATE ... IF NOT EXISTS`
+  fails with `42501` under `qahwa_app` even when every object is already present.
+- DDL runs only when `qahwa_schema_migrations` does not exist yet (uninitialized database) and needs
+  owner rights; whoever creates the table also `GRANT`s the application role access to it, mirroring
+  `database/migrations/0000_create_migration_history.sql`.
+- The database is never auto-created. SQLSTATE `42501` (least-privilege `qahwa_app` with pending DDL
+  it cannot apply, or a history table it cannot read) and exhausted retries log `CRITICAL` with
+  remediation and fail fast.
+
+A regression test boots a container initialized only with `database/init/01_schema.sql`, starts the
+real host, asserts `to_regclass('qahwa.matchmaking_queue')` is non-null, and joins the matchmaking
+queue. Two least-privilege tests pin the contract under `qahwa_app`: an already-migrated database
+verifies with reads only, and pending migrations fail fast with `42501` (the owner-run bootstrap
+script grants the app role read access to history).
+
+### 8.7 Tests (Revision 2.8)
+
+Unit: OTP generation/hash/constant-time match, notification self-skip policy, daily-bonus UTC
+boundary, admin authorization (case-insensitive/blank config/anonymous), development file sender.
+Integration: friend-request/accepted notifications and paging/read/read-all/cross-user `404`,
+`notificationCreated` SignalR push, match-result and level-up notifications, room invite and its
+guards, OTP cooldown/lockout/confirm and already-verified no-op, forgot anti-enumeration + reset
+revoking every session, password change keeping the current session, admin `403`/`200`,
+force-verify, XP adjustment incl. `INSUFFICIENT_XP`, daily-bonus claim + same-day `409`, the
+fresh-schema startup migration test, and least-privilege startup (fully migrated database verifies
+under `qahwa_app` with reads only; pending migrations fail with `42501`; the owner bootstrap
+script grants history read access). Architecture: the Notifications and Admin projects obey the
+zero-cross-module dependency rules.

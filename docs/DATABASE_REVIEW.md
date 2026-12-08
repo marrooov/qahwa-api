@@ -287,6 +287,38 @@ A `DEFERRABLE INITIALLY DEFERRED` FK would allow pointing `conversations.last_me
 
 ---
 
+### 6.7 Email OTP issuance and consumption (Rev 2.8)
+
+One live row per `(user_id, purpose)` is enforced by `ux_verification_codes_active`; because that
+index has no `NOW()` predicate (expiry is application-owned), issuance **revokes before insert**
+inside one transaction (`UPDATE ... SET revoked_at = now()` where `consumed_at IS NULL AND
+revoked_at IS NULL`) and retries once on `23505`. A live code younger than 60 s rejects the
+request with `429 OTP_RESEND_COOLDOWN`. Consumption locks the live row `FOR UPDATE`, so two
+concurrent confirmations cannot both consume it; a wrong code increments `attempt_count` and
+commits (so the counter is durable even though the request fails), revoking at five attempts; a
+valid code sets `consumed_at` in the same transaction as `users.email_verified` or the password
+change, so the state change and the burn are atomic. Only the lowercase SHA-256 hex digest is
+stored — the raw code exists only in the outbound message.
+
+### 6.8 Daily bonus claim (Rev 2.8)
+
+`pg_advisory_xact_lock(hashtextextended('qahwa:daily:' || user_id, 0))` serializes a user's
+concurrent claims. The `xp_transactions` row with `source_type = 4` is the durable claim marker;
+the existence check uses the database clock (`created_at >= date_trunc('day', now() AT TIME ZONE
+'UTC') AT TIME ZONE 'UTC'`), so every API instance agrees on the UTC day boundary. The ledger row
+and `player_statistics.total_xp`/`player_level` update commit together; replay answers `409
+ALREADY_CLAIMED` with `nextAvailableAt`.
+
+### 6.9 Admin XP adjustment ordering (Rev 2.8)
+
+The per-user `qahwa:xp:` advisory lock is taken before the `player_statistics` row is read, so an
+admin adjustment cannot interleave with settlement. Validation order is: bounds/non-zero/reason →
+user exists (`404`) → statistics row upsert → `total_xp + delta >= 0` (`400 INSUFFICIENT_XP`) →
+append `xp_transactions` (`source_type = 5`, `match_id = NULL`, `xp_after` = new total) → update
+the aggregate and recompute `player_level` from `level_definitions` → commit. The audit line
+(`[Audit]`) includes the operator, target, delta and reason. Because §3 grants `qahwa_app` only
+`SELECT, INSERT` on the ledger, this flow never updates or deletes ledger rows.
+
 ## 7. Verification Results (executed)
 
 All suites run against a **fresh** container (`qahwa_schema_test`) on a **disparate disposable volume** (`qahwa_test_pgdata`) initialized from `database/init/01_schema.sql`. The pre-existing `qahwa-postgres`/`qahwa-api_qahwa_pgdata` was never touched.
