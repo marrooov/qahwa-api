@@ -26,6 +26,7 @@ public static class GamingEndpoints
         rooms.MapPost("/join", JoinByCode);
         rooms.MapPost("/{id:guid}/join", JoinById);
         rooms.MapPost("/{id:guid}/ready", SetReady);
+        rooms.MapPost("/{id:guid}/invite", Invite);
         rooms.MapPost("/{id:guid}/leave", Leave);
         rooms.MapDelete("/{id:guid}", Delete);
         rooms.MapPost("/{id:guid}/start", Start);
@@ -42,6 +43,8 @@ public static class GamingEndpoints
 
         var matchmaking = app.MapGroup("/api/matchmaking").RequireAuthorization().RequireRateLimiting("auth");
         matchmaking.MapPost("/join", JoinMatchmaking);
+        // Phase 9 WS0 compatibility alias used by the startup-migration test and docs.
+        matchmaking.MapPost("/queue", JoinMatchmaking);
         matchmaking.MapDelete("/leave", LeaveMatchmaking);
         matchmaking.MapGet("/status", GetMatchmakingStatus);
 
@@ -124,6 +127,24 @@ public static class GamingEndpoints
         if (!TryUserId(principal, out var callerId)) return Unauthorized();
         var outcome = await service.SetReadyAsync(callerId, id, request?.Ready, ct);
         return outcome.IsSuccess ? Results.Ok(outcome.Value) : Problem(outcome);
+    }
+
+    private static async Task<IResult> Invite(
+        Guid id,
+        InviteRequest request,
+        ClaimsPrincipal principal,
+        IValidator<InviteRequest> validator,
+        RoomService service,
+        CancellationToken ct)
+    {
+        if (!TryUserId(principal, out var callerId)) return Unauthorized();
+        var validation = await validator.ValidateAsync(request, ct);
+        if (!validation.IsValid) return Validation(validation);
+
+        var outcome = await service.InviteAsync(callerId, id, request.Username, ct);
+        return outcome.StatusCode == StatusCodes.Status202Accepted
+            ? Results.Accepted(value: new { invited = true })
+            : Problem(outcome);
     }
 
     private static async Task<IResult> Leave(

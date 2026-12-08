@@ -25,6 +25,7 @@ public static class ModuleServiceCollectionExtensions
 
         services.AddScoped<IValidator<CreateRoomRequest>, CreateRoomRequestValidator>();
         services.AddScoped<IValidator<JoinRoomByCodeRequest>, JoinRoomByCodeRequestValidator>();
+        services.AddScoped<IValidator<InviteRequest>, InviteRequestValidator>();
         services.AddScoped<IValidator<PlayMoveRequest>, PlayMoveRequestValidator>();
         services.AddScoped<IValidator<JoinMatchmakingRequest>, JoinMatchmakingRequestValidator>();
         return services;

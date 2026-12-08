@@ -11,6 +11,8 @@
     <Project Path="src/Modules/Messaging/Qahwa.Modules.Messaging.csproj" />
     <Project Path="src/Modules/Gaming/Qahwa.Modules.Gaming.csproj" />
     <Project Path="src/Modules/Progression/Qahwa.Modules.Progression.csproj" />
+    <Project Path="src/Modules/Notifications/Qahwa.Modules.Notifications.csproj" />
+    <Project Path="src/Modules/Admin/Qahwa.Modules.Admin.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Qahwa.UnitTests/Qahwa.UnitTests.csproj" />

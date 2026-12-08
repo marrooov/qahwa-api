@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using Qahwa.BuildingBlocks.DomainEvents;
 using Qahwa.BuildingBlocks.Time;
 using Qahwa.Infrastructure.Persistence;
 using Qahwa.Infrastructure.Persistence.Entities;
@@ -29,6 +30,7 @@ internal sealed class RoomService(
     IChessEngine chessEngine,
     IDominoEngine dominoEngine,
     IGamingRealtimeNotifier notifier,
+    IDomainEventPublisher domainEvents,
     IOptions<GamingOptions> options)
 {
     private const int MaxRoomCodeAttempts = 8;
@@ -194,6 +196,75 @@ internal sealed class RoomService(
 
     public Task<GamingOutcome<RoomDto>> JoinByIdAsync(Guid callerId, Guid roomId, CancellationToken ct) =>
         JoinCoreAsync(callerId, roomId, requirePublic: true, ct);
+
+    /// <summary>
+    /// Phase 9 WS1: invite a user to a private/public waiting room. No row is written here — the
+    /// invitation is delivered through <see cref="RoomInvitedDomainEvent"/> post-commit and
+    /// materialized by the Notifications module. Returns 202 Accepted.
+    /// </summary>
+    public async Task<GamingOutcome<bool>> InviteAsync(
+        Guid callerId,
+        Guid roomId,
+        string username,
+        CancellationToken ct)
+    {
+        var normalized = username.Trim().ToLowerInvariant();
+
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        var room = await LockRoomAsync(roomId, ct);
+        if (room is null) return RoomNotFound<bool>();
+
+        var participants = await db.RoomParticipants.AsNoTracking()
+            .Where(p => p.RoomId == roomId)
+            .Select(p => p.UserId)
+            .ToListAsync(ct);
+
+        if (!participants.Contains(callerId)) return RoomNotFound<bool>();
+
+        if (room.Status is not (RoomStatus.Waiting or RoomStatus.Ready))
+            return GamingOutcome<bool>.Fail(
+                StatusCodes.Status409Conflict, "ROOM_NOT_JOINABLE", "Conflict", "The room is no longer waiting.");
+
+        if (room.Visibility == RoomVisibility.Matchmaking)
+            return GamingOutcome<bool>.Fail(
+                StatusCodes.Status409Conflict, "ROOM_NOT_INVITABLE", "Conflict", "Matchmaking rooms cannot be invited to.");
+
+        var invitee = await db.Users.AsNoTracking()
+            .Where(u => u.NormalizedUsername == normalized)
+            .Select(u => new { u.Id })
+            .SingleOrDefaultAsync(ct);
+
+        if (invitee is null)
+            return GamingOutcome<bool>.Fail(
+                StatusCodes.Status404NotFound, "USER_NOT_FOUND", "Not Found", "The invited user was not found.");
+
+        if (invitee.Id == callerId)
+            return GamingOutcome<bool>.Fail(
+                StatusCodes.Status400BadRequest, "CANNOT_INVITE_SELF", "Bad Request", "You cannot invite yourself.");
+
+        var blocked = await db.BlockedUsers.AsNoTracking().AnyAsync(
+            b => (b.BlockerId == callerId && b.BlockedId == invitee.Id)
+              || (b.BlockerId == invitee.Id && b.BlockedId == callerId), ct);
+
+        if (blocked)
+            return GamingOutcome<bool>.Fail(
+                StatusCodes.Status409Conflict, "INVITE_BLOCKED", "Conflict", "An invitation cannot be sent while a block exists.");
+
+        if (participants.Contains(invitee.Id))
+            return GamingOutcome<bool>.Fail(
+                StatusCodes.Status409Conflict, "ALREADY_IN_ROOM", "Conflict", "The invited user is already in this room.");
+
+        if (participants.Count >= room.MaxPlayers)
+            return GamingOutcome<bool>.Fail(
+                StatusCodes.Status409Conflict, "ROOM_FULL", "Conflict", "The room is already full.");
+
+        await tx.CommitAsync(ct);
+
+        await domainEvents.PublishAsync(new RoomInvitedDomainEvent(
+            room.Id, callerId, invitee.Id, room.RoomCode, (short)room.GameType, clock.UtcNow), ct);
+
+        return new GamingOutcome<bool>(StatusCodes.Status202Accepted, true);
+    }
 
     public async Task<GamingOutcome<RoomDto>> SetReadyAsync(
         Guid callerId,
@@ -687,4 +758,7 @@ internal sealed class RoomService(
 
     private static GamingOutcome<RoomDto> NotFound() =>
         GamingOutcome<RoomDto>.Fail(StatusCodes.Status404NotFound, "ROOM_NOT_FOUND", "Not Found", "Room was not found.");
+
+    private static GamingOutcome<T> RoomNotFound<T>() =>
+        GamingOutcome<T>.Fail(StatusCodes.Status404NotFound, "ROOM_NOT_FOUND", "Not Found", "Room was not found.");
 }

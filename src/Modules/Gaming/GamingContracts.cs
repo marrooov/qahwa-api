@@ -165,6 +165,14 @@ public sealed class JoinRoomByCodeRequestValidator : AbstractValidator<JoinRoomB
 
 public sealed record ReadyRequest(bool? Ready);
 
+public sealed record InviteRequest(string Username);
+
+public sealed class InviteRequestValidator : AbstractValidator<InviteRequest>
+{
+    public InviteRequestValidator()
+        => RuleFor(x => x.Username).NotEmpty().Must(u => !string.IsNullOrWhiteSpace(u)).MaximumLength(24);
+}
+
 public sealed record PlayMoveRequest(string Move);
 
 public sealed class PlayMoveRequestValidator : AbstractValidator<PlayMoveRequest>

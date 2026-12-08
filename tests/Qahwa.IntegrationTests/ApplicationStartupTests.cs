@@ -1,10 +1,14 @@
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Qahwa.IntegrationTests.Fixtures;
+using Qahwa.IntegrationTests.Support;
+using Qahwa.Infrastructure.Email;
 using Qahwa.Infrastructure.Persistence;
 using Xunit;
 
@@ -31,6 +35,13 @@ public sealed class QahwaApiFactory : WebApplicationFactory<Program>
         builder.UseSetting("Gaming:CleanupWorkerEnabled", "false");
         // Same for Progression: tests drive SweepOnceAsync / SettleMatchAsync explicitly.
         builder.UseSetting("Progression:SweeperEnabled", "false");
+        // Phase 9: deterministic admin identity and in-memory OTP capture.
+        builder.UseSetting("Admin:Usernames:0", Phase9Admin.Username);
+        builder.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<IEmailSender>();
+            services.AddSingleton<IEmailSender>(CapturingEmailSender.Instance);
+        });
     }
 
     /// <summary>Creates a scope for direct DbContext access.</summary>

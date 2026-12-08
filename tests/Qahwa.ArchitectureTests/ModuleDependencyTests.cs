@@ -18,6 +18,8 @@ public class ModuleDependencyTests
         "Qahwa.Modules.Messaging",
         "Qahwa.Modules.Gaming",
         "Qahwa.Modules.Progression",
+        "Qahwa.Modules.Notifications",
+        "Qahwa.Modules.Admin",
     ];
 
     private static IEnumerable<Assembly> ModuleAssemblies =>
@@ -175,13 +177,15 @@ public class ModuleDependencyTests
     }
 
     [Fact]
-    public void Module_names_match_the_six_mvp_modules()
+    public void Module_names_match_the_mvp_modules()
     {
         var expected = new[]
         {
+            "Qahwa.Modules.Admin",
             "Qahwa.Modules.Gaming",
             "Qahwa.Modules.Identity",
             "Qahwa.Modules.Messaging",
+            "Qahwa.Modules.Notifications",
             "Qahwa.Modules.Progression",
             "Qahwa.Modules.Profiles",
             "Qahwa.Modules.Social",

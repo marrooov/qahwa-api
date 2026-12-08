@@ -2,21 +2,16 @@
   "info": {
     "_postman_id": "e16f2f72-3c86-4e2b-bb96-33a4f70e00d2",
     "name": "Qahwa API",
-    "description": "Local development collection for Qahwa. Select the Qahwa Local environment before sending requests.",
+    "description": "Local development collection for the Qahwa API (all 9 phases).\n\n1. Select the **Qahwa Local** environment.\n2. Run **Authentication → Register** then **Authentication → Login** (the login test script stores `accessToken`, `refreshToken`, `sessionId` and `userId` in the environment).\n3. Every other request sends `Authorization: Bearer {{accessToken}}`.\n4. Requests that return an id (`roomId`, `matchId`, `conversationId`, ...) store it in the environment through a test script where possible; otherwise copy it from the response body into the environment.\n\nRate limits: `anon` = 30 req/min (register, login, refresh, public profiles), `auth` = 120 req/min (everything else). A 429 means the window is exhausted.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "item": [
     {
       "name": "Health",
       "item": [
-        {
-          "name": "Live",
-          "request": { "method": "GET", "url": "{{baseUrl}}/health/live" }
-        },
-        {
-          "name": "Ready (database)",
-          "request": { "method": "GET", "url": "{{baseUrl}}/health/ready" }
-        }
+        { "name": "Live (process)", "request": { "method": "GET", "url": "{{baseUrl}}/health/live" } },
+        { "name": "Ready (database)", "request": { "method": "GET", "url": "{{baseUrl}}/health/ready" } },
+        { "name": "OpenAPI document", "request": { "method": "GET", "url": "{{baseUrl}}/openapi/v1.json" } }
       ]
     },
     {
@@ -28,56 +23,82 @@
             "method": "POST",
             "header": [{ "key": "Content-Type", "value": "application/json" }],
             "body": { "mode": "raw", "raw": "{\n  \"username\": \"{{username}}\",\n  \"displayName\": \"{{displayName}}\",\n  \"email\": \"{{email}}\",\n  \"password\": \"{{password}}\"\n}" },
-            "url": "{{baseUrl}}/api/auth/register"
+            "url": "{{baseUrl}}/api/auth/register",
+            "description": "201 + user object. Username 3-24 chars, password 12-128 chars. Then run Login."
           }
         },
         {
-          "name": "Login (save tokens)",
+          "name": "Login (stores tokens)",
           "event": [{ "listen": "test", "script": { "exec": [
-            "pm.test('Login succeeded', function () { pm.expect(pm.response.code).to.equal(200); });",
-            "const response = pm.response.json();",
-            "pm.environment.set('accessToken', response.accessToken);",
-            "pm.environment.set('refreshToken', response.refreshToken);",
-            "pm.environment.set('sessionId', response.sessionId);"
+            "pm.test('Login returned 200', () => pm.expect(pm.response.code).to.equal(200));",
+            "const r = pm.response.json();",
+            "pm.environment.set('accessToken', r.accessToken);",
+            "pm.environment.set('refreshToken', r.refreshToken);",
+            "pm.environment.set('sessionId', r.sessionId);",
+            "if (r.user && r.user.id) pm.environment.set('userId', r.user.id);"
           ] } }],
           "request": {
             "method": "POST",
             "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{\n  \"identifier\": \"{{email}}\",\n  \"password\": \"{{password}}\",\n  \"deviceName\": \"Postman\"\n}" },
-            "url": "{{baseUrl}}/api/auth/login"
+            "body": { "mode": "raw", "raw": "{\n  \"identifier\": \"{{username}}\",\n  \"password\": \"{{password}}\",\n  \"deviceName\": \"Postman\"\n}" },
+            "url": "{{baseUrl}}/api/auth/login",
+            "description": "`identifier` is a username or an email address."
           }
         },
         {
-          "name": "Refresh (replace tokens)",
+          "name": "Refresh (rotates tokens)",
           "event": [{ "listen": "test", "script": { "exec": [
-            "pm.test('Refresh succeeded', function () { pm.expect(pm.response.code).to.equal(200); });",
-            "const response = pm.response.json();",
-            "pm.environment.set('accessToken', response.accessToken);",
-            "pm.environment.set('refreshToken', response.refreshToken);",
-            "pm.environment.set('sessionId', response.sessionId);"
+            "pm.test('Refresh returned 200', () => pm.expect(pm.response.code).to.equal(200));",
+            "const r = pm.response.json();",
+            "pm.environment.set('accessToken', r.accessToken);",
+            "pm.environment.set('refreshToken', r.refreshToken);",
+            "pm.environment.set('sessionId', r.sessionId);"
           ] } }],
           "request": {
             "method": "POST",
             "header": [{ "key": "Content-Type", "value": "application/json" }],
             "body": { "mode": "raw", "raw": "{\n  \"refreshToken\": \"{{refreshToken}}\"\n}" },
-            "url": "{{baseUrl}}/api/auth/refresh"
+            "url": "{{baseUrl}}/api/auth/refresh",
+            "description": "Reusing a rotated or revoked refresh token revokes the whole session."
           }
         },
         {
-          "name": "Me",
-          "request": { "method": "GET", "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] }, "url": "{{baseUrl}}/api/auth/me" }
+          "name": "Me (stores userId)",
+          "event": [{ "listen": "test", "script": { "exec": [
+            "pm.test('Me returned 200', () => pm.expect(pm.response.code).to.equal(200));",
+            "const r = pm.response.json();",
+            "pm.environment.set('userId', r.id);",
+            "pm.environment.set('profileUsername', r.username);"
+          ] } }],
+          "request": {
+            "method": "GET",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "url": "{{baseUrl}}/api/auth/me"
+          }
         },
         {
           "name": "Sessions",
-          "request": { "method": "GET", "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] }, "url": "{{baseUrl}}/api/auth/sessions" }
+          "request": {
+            "method": "GET",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "url": "{{baseUrl}}/api/auth/sessions"
+          }
         },
         {
-          "name": "Delete current session",
-          "request": { "method": "DELETE", "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] }, "url": "{{baseUrl}}/api/auth/sessions/{{sessionId}}" }
+          "name": "Revoke a session",
+          "request": {
+            "method": "DELETE",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "url": "{{baseUrl}}/api/auth/sessions/{{sessionId}}"
+          }
         },
         {
           "name": "Logout",
-          "request": { "method": "POST", "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] }, "url": "{{baseUrl}}/api/auth/logout" }
+          "request": {
+            "method": "POST",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "url": "{{baseUrl}}/api/auth/logout"
+          }
         }
       ]
     },
@@ -85,16 +106,558 @@
       "name": "Profiles",
       "item": [
         {
-          "name": "Public profile by username",
-          "request": { "method": "GET", "url": "{{baseUrl}}/api/profiles/{{username}}" }
+          "name": "My profile",
+          "request": {
+            "method": "GET",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "url": "{{baseUrl}}/api/profiles/me"
+          }
         },
         {
-          "name": "My profile",
-          "request": { "method": "GET", "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] }, "url": "{{baseUrl}}/api/profiles/me" }
+          "name": "Update my profile",
+          "request": {
+            "method": "PATCH",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "body": { "mode": "raw", "raw": "{\n  \"displayName\": \"{{displayName}}\"\n}" },
+            "url": "{{baseUrl}}/api/profiles/me"
+          }
         },
         {
           "name": "Search profiles",
-          "request": { "method": "GET", "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] }, "url": "{{baseUrl}}/api/profiles/search?query={{username}}" }
+          "request": {
+            "method": "GET",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "url": "{{baseUrl}}/api/profiles/search?query={{username}}"
+          }
+        },
+        {
+          "name": "Public profile",
+          "request": { "method": "GET", "url": "{{baseUrl}}/api/profiles/{{username}}" }
+        }
+      ]
+    },
+    {
+      "name": "Social",
+      "item": [
+        {
+          "name": "Send friend request",
+          "event": [{ "listen": "test", "script": { "exec": [
+            "pm.test('Friend request accepted (201) or already sent (409)', () => pm.expect([201, 409]).to.include(pm.response.code));",
+            "if (pm.response.code === 201) { const r = pm.response.json(); if (r.id) pm.environment.set('requestId', r.id); }"
+          ] } }],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "body": { "mode": "raw", "raw": "{\n  \"username\": \"{{friendUsername}}\"\n}" },
+            "url": "{{baseUrl}}/api/social/friends/requests",
+            "description": "201 on success; 409 for duplicate/blocked/already-friends; 400 for self-targeting."
+          }
+        },
+        {
+          "name": "Incoming / outgoing requests",
+          "event": [{ "listen": "test", "script": { "exec": [
+            "const r = pm.response.json();",
+            "if (Array.isArray(r) && r.length) pm.environment.set('requestId', r[0].id);"
+          ] } }],
+          "request": {
+            "method": "GET",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "url": "{{baseUrl}}/api/social/friends/requests"
+          }
+        },
+        {
+          "name": "Accept friend request",
+          "request": {
+            "method": "POST",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "url": "{{baseUrl}}/api/social/friends/requests/{{requestId}}/accept"
+          }
+        },
+        {
+          "name": "Reject friend request",
+          "request": {
+            "method": "POST",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "url": "{{baseUrl}}/api/social/friends/requests/{{requestId}}/reject"
+          }
+        },
+        {
+          "name": "Friends list",
+          "request": {
+            "method": "GET",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "url": "{{baseUrl}}/api/social/friends"
+          }
+        },
+        {
+          "name": "Block user",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "body": { "mode": "raw", "raw": "{\n  \"username\": \"{{friendUsername}}\"\n}" },
+            "url": "{{baseUrl}}/api/social/blocks"
+          }
+        },
+        {
+          "name": "Blocks list",
+          "request": {
+            "method": "GET",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "url": "{{baseUrl}}/api/social/blocks"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Messaging",
+      "item": [
+        {
+          "name": "Create / get 1:1 conversation",
+          "event": [{ "listen": "test", "script": { "exec": [
+            "pm.test('Conversation created or returned', () => pm.expect([200, 201]).to.include(pm.response.code));",
+            "const r = pm.response.json(); if (r.id) pm.environment.set('conversationId', r.id);"
+          ] } }],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "body": { "mode": "raw", "raw": "{\n  \"username\": \"{{friendUsername}}\"\n}" },
+            "url": "{{baseUrl}}/api/conversations",
+            "description": "Requires an active friendship (403 otherwise)."
+          }
+        },
+        {
+          "name": "Inbox",
+          "request": {
+            "method": "GET",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "url": "{{baseUrl}}/api/conversations"
+          }
+        },
+        {
+          "name": "Conversation detail",
+          "request": {
+            "method": "GET",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "url": "{{baseUrl}}/api/conversations/{{conversationId}}"
+          }
+        },
+        {
+          "name": "Send message (idempotent)",
+          "event": [{ "listen": "test", "script": { "exec": [
+            "const r = pm.response.json(); if (r.id) pm.environment.set('messageId', r.id);"
+          ] } }],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "body": { "mode": "raw", "raw": "{\n  \"idempotencyKey\": \"{{$guid}}\",\n  \"content\": \"Hello from Postman\",\n  \"messageType\": 0\n}" },
+            "url": "{{baseUrl}}/api/conversations/{{conversationId}}/messages",
+            "description": "Replaying the same `idempotencyKey` in the same conversation returns 200; reusing it across conversations returns 409."
+          }
+        },
+        {
+          "name": "History (keyset paginated)",
+          "request": {
+            "method": "GET",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "url": "{{baseUrl}}/api/conversations/{{conversationId}}/messages?limit=50"
+          }
+        },
+        {
+          "name": "Mark conversation read",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "body": { "mode": "raw", "raw": "{\n  \"lastReadMessageId\": \"{{messageId}}\"\n}" },
+            "url": "{{baseUrl}}/api/conversations/{{conversationId}}/read"
+          }
+        },
+        {
+          "name": "Delete message for everyone",
+          "request": {
+            "method": "DELETE",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "url": "{{baseUrl}}/api/conversations/{{conversationId}}/messages/{{messageId}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Rooms & Chess",
+      "item": [
+        {
+          "name": "Create room",
+          "event": [{ "listen": "test", "script": { "exec": [
+            "pm.test('Room created', () => pm.expect([200, 201]).to.include(pm.response.code));",
+            "const r = pm.response.json(); if (r.id) pm.environment.set('roomId', r.id);",
+            "if (r.roomCode) pm.environment.set('roomCode', r.roomCode);"
+          ] } }],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "body": { "mode": "raw", "raw": "{\n  \"gameType\": 1,\n  \"visibility\": 1,\n  \"settings\": { \"timeControl\": { \"initialMs\": 300000, \"incrementMs\": 0 } }\n}" },
+            "url": "{{baseUrl}}/api/rooms",
+            "description": "`gameType`: 1 = Chess, 2 = Dominoes. `visibility`: 0 = private (returns `roomCode`), 1 = public, 2 = matchmaking (system-created)."
+          }
+        },
+        {
+          "name": "List public rooms",
+          "request": {
+            "method": "GET",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "url": "{{baseUrl}}/api/rooms?gameType=1"
+          }
+        },
+        {
+          "name": "Join by room code",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "body": { "mode": "raw", "raw": "{\n  \"roomCode\": \"{{roomCode}}\"\n}" },
+            "url": "{{baseUrl}}/api/rooms/join"
+          }
+        },
+        {
+          "name": "Set ready",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "body": { "mode": "raw", "raw": "{\n  \"ready\": true\n}" },
+            "url": "{{baseUrl}}/api/rooms/{{roomId}}/ready"
+          }
+        },
+        {
+          "name": "Start match (host)",
+          "event": [{ "listen": "test", "script": { "exec": [
+            "const r = pm.response.json(); const m = r.match || r; if (m.id) pm.environment.set('matchId', m.id);"
+          ] } }],
+          "request": {
+            "method": "POST",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "url": "{{baseUrl}}/api/rooms/{{roomId}}/start"
+          }
+        },
+        {
+          "name": "Get match",
+          "request": {
+            "method": "GET",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "url": "{{baseUrl}}/api/matches/{{matchId}}"
+          }
+        },
+        {
+          "name": "Play move (UCI chess)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "body": { "mode": "raw", "raw": "{\n  \"move\": \"e2e4\"\n}" },
+            "url": "{{baseUrl}}/api/matches/{{matchId}}/moves",
+            "description": "Server-authoritative: illegal/out-of-turn moves return 400/409 with a ProblemDetails code."
+          }
+        },
+        {
+          "name": "Moves list",
+          "request": {
+            "method": "GET",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "url": "{{baseUrl}}/api/matches/{{matchId}}/moves"
+          }
+        },
+        {
+          "name": "Resign",
+          "request": {
+            "method": "POST",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "url": "{{baseUrl}}/api/matches/{{matchId}}/resign",
+            "description": "No body. Settles the match immediately (winner takes the XP/Elo)."
+          }
+        },
+        {
+          "name": "Match result (after settlement)",
+          "request": {
+            "method": "GET",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "url": "{{baseUrl}}/api/matches/{{matchId}}/result"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Dominoes & Matchmaking",
+      "item": [
+        {
+          "name": "Create domino room",
+          "event": [{ "listen": "test", "script": { "exec": [
+            "const r = pm.response.json(); if (r.id) pm.environment.set('roomId', r.id);",
+            "if (r.roomCode) pm.environment.set('roomCode', r.roomCode);"
+          ] } }],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "body": { "mode": "raw", "raw": "{\n  \"gameType\": 2,\n  \"visibility\": 1,\n  \"settings\": { \"turnTimeoutMs\": 60000 }\n}" },
+            "url": "{{baseUrl}}/api/rooms"
+          }
+        },
+        {
+          "name": "Join matchmaking queue",
+          "event": [{ "listen": "test", "script": { "exec": [
+            "pm.test('Queued or already matched', () => pm.expect([200, 201]).to.include(pm.response.code));",
+            "const r = pm.response.json(); if (r.matchId) pm.environment.set('matchId', r.matchId);"
+          ] } }],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "body": { "mode": "raw", "raw": "{\n  \"gameType\": 2\n}" },
+            "url": "{{baseUrl}}/api/matchmaking/join",
+            "description": "FIFO pairing: a second caller is matched immediately and receives `matchId`. Use two accounts in two environments to test."
+          }
+        },
+        {
+          "name": "Queue status",
+          "request": {
+            "method": "GET",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "url": "{{baseUrl}}/api/matchmaking/status"
+          }
+        },
+        {
+          "name": "Leave queue",
+          "request": {
+            "method": "DELETE",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "url": "{{baseUrl}}/api/matchmaking/leave"
+          }
+        },
+        {
+          "name": "Domino player view (hidden tiles)",
+          "request": {
+            "method": "GET",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "url": "{{baseUrl}}/api/matches/{{matchId}}/domino",
+            "description": "Returns your hand, the board layout and whose turn it is — never the opponents' tiles."
+          }
+        },
+        {
+          "name": "Play domino tile",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "body": { "mode": "raw", "raw": "{\n  \"move\": \"play:a-b:left\"\n}" },
+            "url": "{{baseUrl}}/api/matches/{{matchId}}/moves",
+            "description": "Move grammar: `play:<left>-<right>:<left|right>` attaches a tile to that end of the board; `pass` skips. Values 0-6."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Progression",
+      "item": [
+        {
+          "name": "My progression",
+          "request": {
+            "method": "GET",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "url": "{{baseUrl}}/api/progression/me"
+          }
+        },
+        {
+          "name": "XP ledger",
+          "request": {
+            "method": "GET",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "url": "{{baseUrl}}/api/progression/me/transactions?limit=20"
+          }
+        },
+        {
+          "name": "Leaderboard",
+          "request": {
+            "method": "GET",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "url": "{{baseUrl}}/api/progression/leaderboard?limit=10"
+          }
+        },
+        {
+          "name": "Level table",
+          "request": {
+            "method": "GET",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "url": "{{baseUrl}}/api/progression/levels"
+          }
+        },
+        {
+          "name": "Claim daily bonus",
+          "request": {
+            "method": "POST",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "url": "{{baseUrl}}/api/progression/daily-bonus",
+            "description": "200 the first time in a UTC day (`xpAwarded`), 409 `ALREADY_CLAIMED` afterwards (`nextAvailableAt`)."
+          }
+        },
+        {
+          "name": "Another user's progression",
+          "request": {
+            "method": "GET",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "url": "{{baseUrl}}/api/progression/users/{{friendUsername}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Notifications",
+      "item": [
+        {
+          "name": "List notifications",
+          "request": {
+            "method": "GET",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "url": "{{baseUrl}}/api/notifications?limit=20",
+            "description": "`type`: 1 = friend request, 2 = friend accepted, 3 = room invite."
+          }
+        },
+        {
+          "name": "Unread count",
+          "request": {
+            "method": "GET",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "url": "{{baseUrl}}/api/notifications/unread-count"
+          }
+        },
+        {
+          "name": "Mark one read",
+          "request": {
+            "method": "POST",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "url": "{{baseUrl}}/api/notifications/{{notificationId}}/read"
+          }
+        },
+        {
+          "name": "Mark all read",
+          "request": {
+            "method": "POST",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "url": "{{baseUrl}}/api/notifications/read-all"
+          }
+        },
+        {
+          "name": "Invite friend to my room",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "body": { "mode": "raw", "raw": "{\n  \"username\": \"{{friendUsername}}\"\n}" },
+            "url": "{{baseUrl}}/api/rooms/{{roomId}}/invite",
+            "description": "Creates a type-3 notification for the invitee (with `roomId`, `gameType`, `roomCode`)."
+          }
+        }
+      ]
+    },
+    {
+      "name": "OTP & Passwords",
+      "item": [
+        {
+          "name": "Request email verification code",
+          "request": {
+            "method": "POST",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "url": "{{baseUrl}}/api/auth/verification/email/request",
+            "description": "202. With SMTP disabled the 6-digit code is written to the development outbox: `%TEMP%/qahwa-email-outbox/*.eml`. 429 `OTP_RESEND_COOLDOWN` within 60s."
+          }
+        },
+        {
+          "name": "Confirm email verification code",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "body": { "mode": "raw", "raw": "{\n  \"code\": \"123456\"\n}" },
+            "url": "{{baseUrl}}/api/auth/verification/email/confirm",
+            "description": "204 on success; 400 `OTP_INVALID` (5 attempts max, 10-minute expiry)."
+          }
+        },
+        {
+          "name": "Forgot password (always 202)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"identifier\": \"{{username}}\"\n}" },
+            "url": "{{baseUrl}}/api/auth/password/forgot",
+            "description": "Anti-enumeration: an unknown identifier also returns 202."
+          }
+        },
+        {
+          "name": "Reset password with code",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"identifier\": \"{{username}}\",\n  \"code\": \"123456\",\n  \"newPassword\": \"{{newPassword}}\"\n}" },
+            "url": "{{baseUrl}}/api/auth/password/forgot/confirm",
+            "description": "204; the password change revokes every existing session."
+          }
+        },
+        {
+          "name": "Change password (authenticated)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "body": { "mode": "raw", "raw": "{\n  \"currentPassword\": \"{{password}}\",\n  \"newPassword\": \"{{newPassword}}\"\n}" },
+            "url": "{{baseUrl}}/api/auth/password/change",
+            "description": "Keeps the current session, revokes the others. 400 `INVALID_CURRENT_PASSWORD`."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Admin (allow-listed users only)",
+      "item": [
+        {
+          "name": "Stats",
+          "request": {
+            "method": "GET",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "url": "{{baseUrl}}/api/admin/stats",
+            "description": "403 unless the username is listed in `Admin:Usernames` (`Admin__Usernames__0=<username>`)."
+          }
+        },
+        {
+          "name": "Search users",
+          "request": {
+            "method": "GET",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "url": "{{baseUrl}}/api/admin/users?query={{username}}&limit=20"
+          }
+        },
+        {
+          "name": "Force-verify email",
+          "request": {
+            "method": "POST",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "url": "{{baseUrl}}/api/admin/users/{{userId}}/verify-email"
+          }
+        },
+        {
+          "name": "Adjust XP (clamped ±10000)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "body": { "mode": "raw", "raw": "{\n  \"delta\": 100,\n  \"reason\": \"moderation reward\"\n}" },
+            "url": "{{baseUrl}}/api/admin/users/{{userId}}/xp",
+            "description": "400 when `delta` is 0 or outside ±10000. Every mutation is written to the `[Audit]` log."
+          }
         }
       ]
     }

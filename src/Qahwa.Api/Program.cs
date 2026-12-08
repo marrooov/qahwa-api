@@ -10,14 +10,18 @@ using Qahwa.Api.Infrastructure.Events;
 using Qahwa.Api.Infrastructure.Exceptions;
 using Qahwa.Api.Infrastructure.Health;
 using Qahwa.Api.Infrastructure.Realtime;
+using Qahwa.Api.Infrastructure.Startup;
 using Qahwa.Api.Infrastructure.Storage;
 using Qahwa.BuildingBlocks.DomainEvents;
+using Qahwa.Infrastructure.Email;
 using Qahwa.BuildingBlocks.Time;
 using Qahwa.Infrastructure.Persistence;
 using Qahwa.Infrastructure.Persistence.Migrations;
+using Qahwa.Modules.Admin;
 using Qahwa.Modules.Gaming;
 using Qahwa.Modules.Identity;
 using Qahwa.Modules.Messaging;
+using Qahwa.Modules.Notifications;
 using Qahwa.Modules.Progression;
 using Qahwa.Modules.Profiles;
 using Qahwa.Modules.Social;
@@ -44,6 +48,24 @@ builder.Services.Configure<CorsOptions>(builder.Configuration.GetSection(CorsOpt
 builder.Services.Configure<R2Options>(builder.Configuration.GetSection(R2Options.SectionName));
 builder.Services.AddSingleton<IAvatarStorage, R2AvatarStorage>();
 builder.Services.AddSingleton<StartupValidator>();
+
+// Phase 9: email transport selection. SMTP when configured; development file outbox otherwise;
+// production without SMTP fails OTP endpoints with 503 EMAIL_NOT_CONFIGURED.
+builder.Services.Configure<EmailOptions>(builder.Configuration.GetSection(EmailOptions.SectionName));
+var emailOptions = builder.Configuration.GetSection(EmailOptions.SectionName).Get<EmailOptions>()
+    ?? new EmailOptions();
+if (emailOptions.Smtp.Enabled && !string.IsNullOrWhiteSpace(emailOptions.Smtp.Host))
+{
+    builder.Services.AddSingleton<IEmailSender, SmtpEmailSender>();
+}
+else if (builder.Environment.IsDevelopment())
+{
+    builder.Services.AddSingleton<IEmailSender, DevFileEmailSender>();
+}
+else
+{
+    builder.Services.AddSingleton<IEmailSender, UnconfiguredEmailSender>();
+}
 builder.Services.AddSingleton<IClock, SystemClock>();
 builder.Services.Configure<GamingOptions>(builder.Configuration.GetSection(GamingOptions.SectionName));
 
@@ -67,6 +89,8 @@ builder.Services.AddSocialModule();
 builder.Services.AddMessagingModule();
 builder.Services.AddGamingModule();
 builder.Services.AddProgressionModule(builder.Configuration);
+builder.Services.AddNotificationsModule();
+builder.Services.AddAdminModule(builder.Configuration);
 
 // ---------------------------------------------------------------------------
 // ProblemDetails + centralized exception handling (SQLSTATE-aware)
@@ -147,7 +171,13 @@ else
     builder.Services.AddAuthentication();
 }
 
-builder.Services.AddAuthorization();
+// Phase 9 WS3: config-based admin policy (Admin:Usernames, case-insensitive).
+builder.Services.AddAuthorization(options =>
+{
+    options.AddPolicy(AdminPolicies.Admin, policy => policy
+        .RequireAuthenticatedUser()
+        .AddRequirements(new AdminRequirement()));
+});
 
 // ---------------------------------------------------------------------------
 // CORS: only configured browser origins. Flutter native clients send no Origin
@@ -247,6 +277,9 @@ builder.Services.AddSignalR();
 builder.Services.AddSingleton<IMessagingRealtimeNotifier, SignalRMessagingRealtimeNotifier>();
 builder.Services.AddSingleton<IGamingRealtimeNotifier, SignalRGamingRealtimeNotifier>();
 builder.Services.AddSingleton<IProgressionRealtimeNotifier, SignalRProgressionRealtimeNotifier>();
+builder.Services.AddSingleton<HubConnectionRegistry>();
+builder.Services.AddSingleton<INotificationRealtimeNotifier, SignalRNotificationRealtimeNotifier>();
+builder.Services.AddSingleton<IIdentitySessionTerminator, SignalRIdentitySessionTerminator>();
 
 // In-process domain events (spec rule #2): Gaming publishes MatchEnded post-commit;
 // Progression (Phase 7) registers the settlement handler without a module reference.
@@ -263,6 +296,12 @@ var app = builder.Build();
 
 // Fail fast on broken configuration before serving traffic.
 app.Services.GetRequiredService<StartupValidator>().Validate();
+
+// Phase 9 WS0: apply ordered SQL migrations (default on) and verify checksums before serving.
+// Transient connection failures retry with backoff; 42501 logs CRITICAL and fails fast.
+var applyMigrationsOnStartup = app.Configuration.GetValue<bool?>("Database:ApplyMigrationsOnStartup") ?? true;
+await StartupMigrations.RunAsync(
+    app.Services, applyMigrationsOnStartup, app.Logger, app.Lifetime.ApplicationStopping);
 
 // Trusted proxy: honor X-Forwarded-* only when explicitly enabled (Kestrel/forwarded headers).
 var forwardHeaders = app.Configuration.GetValue<bool>("ForwardedHeaders:Enabled");
@@ -321,6 +360,8 @@ app.MapSocialEndpoints();
 app.MapMessagingEndpoints();
 app.MapGamingEndpoints();
 app.MapProgressionEndpoints();
+app.MapNotificationEndpoints();
+app.MapAdminEndpoints();
 
 app.Run();
 

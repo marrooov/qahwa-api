@@ -21,6 +21,9 @@ public static class IdentityEndpoints
         auth.MapGet("/me", Me).RequireAuthorization().RequireRateLimiting("auth");
         auth.MapGet("/sessions", Sessions).RequireAuthorization().RequireRateLimiting("auth");
         auth.MapDelete("/sessions/{id:guid}", DeleteSession).RequireAuthorization().RequireRateLimiting("auth");
+
+        // Phase 9 WS2: email OTP verification and password lifecycle.
+        app.MapIdentitySecurityEndpoints();
         return app;
     }
 

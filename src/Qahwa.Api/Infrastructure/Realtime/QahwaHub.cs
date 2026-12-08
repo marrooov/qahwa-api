@@ -20,8 +20,10 @@ public sealed class QahwaHub : Hub
     private readonly ILogger<QahwaHub> _logger;
     private readonly QahwaDbContext _db;
     private readonly IClock _clock;
+    private readonly HubConnectionRegistry _registry;
 
-    public QahwaHub(ILogger<QahwaHub> logger, QahwaDbContext db, IClock clock) => (_logger, _db, _clock) = (logger, db, clock);
+    public QahwaHub(ILogger<QahwaHub> logger, QahwaDbContext db, IClock clock, HubConnectionRegistry registry) =>
+        (_logger, _db, _clock, _registry) = (logger, db, clock, registry);
 
     public override async Task OnConnectedAsync()
     {
@@ -81,12 +83,17 @@ public sealed class QahwaHub : Hub
         if (activeMatchId is not null)
             await Groups.AddToGroupAsync(Context.ConnectionId, $"match:{activeMatchId:D}", Context.ConnectionAborted);
 
+        // Keep the abort handle so a password reset/change can close this transport server-side.
+        _registry.Register(Context.ConnectionId, userId, sessionId, Context);
+
         _logger.LogDebug("Connection {ConnectionId} connected for user {UserId}", Context.ConnectionId, userId);
         await base.OnConnectedAsync();
     }
 
     public override async Task OnDisconnectedAsync(Exception? exception)
     {
+        _registry.Unregister(Context.ConnectionId);
+
         if (TryIdentity(out var userId, out _))
         {
             var connection = await _db.UserConnections.SingleOrDefaultAsync(c => c.ConnectionId == Context.ConnectionId, Context.ConnectionAborted);
