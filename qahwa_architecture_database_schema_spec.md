@@ -10,6 +10,8 @@
 
 > **Revision 2.6 — Phase 7 Progression (match settlement, XP, levels, Elo):** The Progression module implements the invariant #8 settlement procedure as an atomic, idempotent engine: ordered `FOR UPDATE` locks (`game_matches` → `player_statistics` → `game_ratings`, ascending `user_id`), the `INSERT ... ON CONFLICT (match_id) DO NOTHING RETURNING match_id` gate as the **first persistent write**, immutable XP ledger rows (win 50 / draw 20 / loss 10, `0` under anti-abuse `< 15s OR < 4 moves`), SQL-side `player_statistics`/`game_ratings` arithmetic, fixed-K = 32 zero-sum Elo (`delta2 = -delta1`, `MidpointRounding.AwayFromZero`, no rating floor), and level derivation from `level_definitions`. Consumption happens through an `IDomainEventHandler<MatchEndedDomainEvent>` plus a restart-safe sweeper over `status = 2 AND is_settled = false`; read surface is `/api/progression/{me,levels,leaderboard,me/transactions}` and `GET /api/matches/{id}/result`, with post-commit `matchSettled`/`levelUp` SignalR events. Because `game_matches` carries no outcome columns, Gaming now persists the outcome into `game_rooms.settings.outcome` in the match-end transaction (§5.8 bridge). See §6. This revision does not change the canonical SQL DDL block in §3.
 
+> **Revision 2.7 — Phase 8 Dominoes & Matchmaking:** The Gaming module implements authoritative Double-Six dominoes (`game_type = 2`) with `DominoEngine.ToPlayerView(state, viewerUserId)` as the only serialization path: clients receive their own hand, the opponent's tile *count*, the boneyard *count*, the open board chain and both open ends — never hidden tile values or boneyard order. Domino match play reuses the room lifecycle, server-owned turn timeouts (`Gaming:DominoTurnTimeoutMs`, clamped 10 s–1 h) swept by the unified cleanup worker, and the Phase 7 atomic, idempotent settlement bridge, so Gaming still never writes `match_results`. FIFO matchmaking (`POST/DELETE/GET /api/matchmaking/{join,leave,status}`) serializes pairing with `pg_advisory_xact_lock(hashtextextended('qahwa:matchmaking:<gameType>', 0))`, excludes blocked pairs in either direction, prunes stale queue rows, and pairs only inside an Elo window that expands with queue time (`MatchmakingBaseEloWindow` 100 + 50 per 15 s, capped at 1000) before creating room, participants, match and initial game state in one transaction and dispatching `matchFound`/`matchStarted` post-commit. Schema growth ships as the ordered migration `database/migrations/0001_matchmaking_queue.sql` (idempotent DDL, `(game_type, joined_at ASC)` index, full DML grant to `qahwa_app`) recorded with a SHA-256 checksum in `qahwa_schema_migrations`; `database/init/01_schema.sql` is untouched. Progression gains `GET /api/progression/users/{username}` (public statistics, `404 USER_NOT_FOUND` for unknown users *and* for blocks in either direction). See §7. This revision does not change the canonical SQL DDL block in §3.
+
 > **Purpose:** This document serves as the single source of truth for AI IDE agents (Cursor, GitHub Copilot, Cline, Claude Code) implementing the **Qahwa** backend in **ASP.NET Core (.NET 8/10 LTS)** and **PostgreSQL 16**.
 
 ---
@@ -87,6 +89,8 @@ The SQL block below is **byte-identical to `qahwa-api/database/init/01_schema.sq
 | Rev | Date | Change |
 |-----|------|--------|
 | 1.0 | 2026-11-25 | Initial spec: single-owner DDL, GUC-based ledger trigger (`qahwa.admin_override`), `messages.hidden_for_user_ids UUID[]`, presence columns on `users`, no role model, partial enum coverage |
+| 2.1–2.6 | 2026-11-25 → 2026-12-04 | Foundation, Identity/realtime auth, Social + avatars, Messaging, Rooms & authoritative Chess, Progression (settlement, XP/levels/Elo). See the revision summaries above. |
+| 2.7 | 2026-12-08 | **Phase 8 Dominoes & Matchmaking:** authoritative domino engine with hidden-information `ToPlayerView` projection, domino match play + `GET /api/matches/{id}/domino`, FIFO matchmaking with advisory-locked pairing and an Elo window that expands with queue time, migration `0001_matchmaking_queue.sql` (checksum-recorded, `qahwa_app` DML grant), `GET /api/progression/users/{username}` with bidirectional block masking. §3 DDL unchanged. |
 | 2.0 | 2026-11-25 | **Database review:** three-role model (`qahwa_bootstrap` / `qahwa_admin` NOLOGIN owner / `qahwa_app` least-privilege); ledger triggers authorize `current_user` identity (`SECURITY INVOKER`, `search_path=pg_catalog`) with row + TRUNCATE triggers; CHECK constraints on every enum domain; every FK index-backed (audited); `message_hidden_for` replaces the `UUID[]` column; `user_presence` + `user_connections` move presence off `users`; composite immediate FK for `conversations.last_message_id`; `revoked_at` + NOW()-free active-code unique index; `expires_at > created_at`; match-result draw XOR decisive; atomic registration (user + presence + statistics + ratings); settlement idempotency gate + ordered locking; friendship advisory locks; explicit 78-statement grant matrix; hardened `docker-compose.yml` (bootstrap creds, `:ro` mount, healthcheck, env secrets); verification suite under `database/verify/` |
 
 ```sql
@@ -824,14 +828,14 @@ When generating C# Entities, EF Core Configurations, Services, and Controllers, 
 
 Gaming owns room lifecycle, authoritative chess rules, clocks, draw/resign flows, the cleanup
 worker, and the `room:*`/`match:*` real-time fan-out. Matchmaking (`visibility = 2`) and Domino
-(`game_type = 2`, `501 Not Implemented`) remain out of scope. Every mutation is an HTTP
+(`game_type = 2`) were outside Phase 6; both shipped in Phase 8 (Revision 2.7, §7). Every mutation is an HTTP
 POST/DELETE; the hub only joins validated groups and answers `Ping`.
 
 ### 5.2 Room endpoints
 
 | Method | Path | Rules |
 |---|---|---|
-| `POST` | `/api/rooms` | `{ gameType, visibility, settings? }`; `gameType = 2` → `501`; unique `room_code` (1–8 chars, retry on `23505`); `expires_at = now + Gaming:RoomTtlMinutes` (default 30 min); host joins at `seat_index = 0`; `max_players = 2`; `409 ALREADY_IN_ROOM` if already waiting or in a match |
+| `POST` | `/api/rooms` | `{ gameType, visibility, settings? }`; `gameType` 1 (Chess) or 2 (Domino, since Rev 2.7); unique `room_code` (1–8 chars, retry on `23505`); `expires_at = now + Gaming:RoomTtlMinutes` (default 30 min); host joins at `seat_index = 0`; `max_players = 2`; `409 ALREADY_IN_ROOM` if already waiting or in a match |
 | `GET` | `/api/rooms?gameType=&limit=&offset=` | Pure read (no UPDATE). Public waiting rooms, `expires_at > now()`, blocked users excluded, default limit 20, never exposes `roomCode` |
 | `GET` | `/api/rooms/{id}` | Participants only; anyone else → `404` |
 | `POST` | `/api/rooms/join` | `{ roomCode }` for private rooms |
@@ -1037,3 +1041,114 @@ ledger, aggregates, ratings, zero-sum), anti-abuse (0 XP/rating, counters still 
 idempotent + concurrent gate (exactly one winner), sweeper orphan recovery, `levelUp` +
 `matchSettled` delivery with post-commit ledger ordering, endpoint surface, result-endpoint
 404/409 contract. Architecture: existing module-boundary rules cover Progression.
+
+## 7. Phase 8 — Dominoes & Matchmaking (Revision 2.7)
+
+### 7.1 Scope
+
+Gaming additionally owns authoritative Double-Six dominoes and FIFO matchmaking. Both reuse the
+Phase 6 room lifecycle, the unified cleanup worker, the Phase 7 settlement bridge and the single
+`/hubs/qahwa` hub. No new module project is introduced, so the boundary rules are unchanged:
+Gaming references only `Qahwa.BuildingBlocks` and `Qahwa.Infrastructure`.
+
+### 7.2 Hidden-information contract (invariant #4)
+
+`domino_game_states` is never serialized. Every HTTP read and mutation projects through
+`DominoEngine.ToPlayerView(state, viewerUserId)`, which is the only place a client-visible domino
+shape is built:
+
+| Field | Content |
+|---|---|
+| `myHand` | the caller's own tiles, canonicalized `[a, b]` pairs |
+| `opponentTileCount` | **count only** — never the opponent's tile values |
+| `boneyardCount` | **count only** — never boneyard contents or order |
+| `boardChain`, `leftOpenEnd`, `rightOpenEnd` | public board state |
+| `consecutivePasses`, `currentTurnUserId`, `ruleSet`, `matchId` | public match state |
+
+`dominoMovePlayed` follows the same rule: it carries `boardChain`, the open ends and the two tile
+counts, never hands. A non-participant always receives `404`.
+
+### 7.3 Domino endpoints
+
+| Method | Path | Rules |
+|---|---|---|
+| `POST` | `/api/matches/{id}/moves` | `{ "move": "6\|3>L" }` / `"6\|3>R"` / `"PASS"`; server validates turn, tile ownership, end match and forced draw/pass. `400 INVALID_MOVE_FORMAT` / `ILLEGAL_MOVE`, `409 WRONG_TURN` / `MATCH_NOT_ACTIVE` / `MATCH_TIMEOUT` / `WRONG_GAME_TYPE` |
+| `GET` | `/api/matches/{id}/domino` | caller-specific `DominoPlayerViewDto`; `404` for non-participants and non-domino matches |
+
+`DominoMoveResponse` = `{ matchId, moveNumber, notation, turnConsumed, nextTurnUserId, matchEnded,
+terminationReason, winnerUserId, view, serverTimeUtc }`. Terminal reasons are `2` (DominoOut) and
+`3` (BlockedPips). Turn timeouts use `Gaming:DominoTurnTimeoutMs` (default `60000`, clamped
+`10000..3600000`, or the room's `settings.turnTimeoutMs`) and are enforced lazily on read/move and
+by `GamingCleanupWorker`. Domino matches settle through the same `MatchEnded` → Progression path as
+Chess.
+
+### 7.4 Matchmaking
+
+| Method | Path | Success | Errors |
+|---|---|---|---|
+| `POST` | `/api/matchmaking/join` | `200` `{ inQueue: false, matched: true, gameType, roomId, matchId }` or `202` `{ inQueue: true, queuePosition, joinedAt }` | `400 INVALID_GAME_TYPE`, `409 ALREADY_IN_QUEUE` / `ALREADY_IN_ROOM`, `503 ROOM_CODE_UNAVAILABLE` |
+| `DELETE` | `/api/matchmaking/leave` | `204` (idempotent) | — |
+| `GET` | `/api/matchmaking/status` | `200` `MatchmakingStatusResponse` (queue position, or the active matchmaking room/match) | — |
+
+Concurrency and pairing rules:
+
+- One transaction per join holds `SELECT pg_advisory_xact_lock(hashtextextended('qahwa:matchmaking:<gameType>', 0))`,
+  so two simultaneous joins can never pair the same waiter twice; the loser simply enqueues.
+- Ordering is FIFO by `(joined_at, user_id)`.
+- A candidate is skipped when `blocked_users` exists in either direction, and pruned when the
+  candidate already holds a waiting room or an active match.
+- A pair only forms inside the expanding Elo window: `|r1 - r2| <= max(window(p1), window(p2))`
+  where `window(p) = MatchmakingBaseEloWindow + MatchmakingEloWindowStep * floor(waited / MatchmakingEloWindowStepSeconds)`,
+  capped at `MatchmakingMaxEloWindow` (defaults `100`, `50`, `15`, `1000`; missing ratings default
+  to `1200`).
+- The winning transaction creates the room (`visibility = 2`, `status = 2`), both participants
+  (`is_ready = true`), the match, the initial Chess/Domino state and the `active_room_id`
+  projection, then commits. `matchFound` and `matchStarted` are dispatched only after commit.
+
+### 7.5 Schema migration 0001
+
+`database/migrations/0001_matchmaking_queue.sql` (idempotent) adds:
+
+```sql
+CREATE TABLE IF NOT EXISTS qahwa.matchmaking_queue (
+    user_id   UUID PRIMARY KEY REFERENCES qahwa.users(id) ON DELETE CASCADE,
+    game_type SMALLINT NOT NULL CHECK (game_type IN (1, 2)),
+    joined_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS ix_matchmaking_queue_game_joined
+    ON qahwa.matchmaking_queue (game_type, joined_at ASC);
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE qahwa.matchmaking_queue TO qahwa_app;
+```
+
+The runner applies pending scripts in filename order and records `version`, `script_name`,
+SHA-256 `checksum` and `applied_at` in `qahwa_schema_migrations`; an altered checksum fails fast.
+`database/init/01_schema.sql` (§3) remains byte-identical and is still the only initializer for a
+fresh database — `SchemaContractTests` asserts the canonical 25 tables plus `matchmaking_queue`,
+its columns, key order, cascade FK and full `qahwa_app` DML grant.
+
+### 7.6 Progression read addition
+
+| Endpoint | Success | Errors |
+|---|---|---|
+| `GET /api/progression/users/{username}` | `200` `{ userId, username, displayName, avatarKey, avatarVersion, playerLevel, title, totalXp, totalWins/Losses/Draws/GamesPlayed, ratings[] }` | `400 USERNAME_INVALID`, `404 USER_NOT_FOUND` (unknown username **or** a block in either direction) |
+
+Lookup is case-insensitive through `users.normalized_username`. Nothing account-scoped (email,
+sessions, ledger) is exposed.
+
+### 7.7 SignalR events (post-commit)
+
+| Event | Group | Payload |
+|---|---|---|
+| `matchFound` | `user:{id}` | `{ roomId, matchId, gameType, opponentUserId }` |
+| `dominoMovePlayed` | `match:{id}` | `{ matchId, moveNumber, playerId, moveNotation, boardChain, leftOpenEnd, rightOpenEnd, boneyardCount, playerOneTileCount, playerTwoTileCount, nextTurnUserId, serverTimeUtc }` |
+
+### 7.8 Tests (Revision 2.7)
+
+Unit: domino engine rules (deal, play, draw, pass, blocked pips, domino out) and
+`ToPlayerView_NeverLeaksOpponentHandOrBoneyardTiles`; Elo window expansion, cap, non-positive
+interval and compatibility boundaries. Integration: matchmaking join/leave/status lifecycle
+(idempotent re-join, cross-game `409`, in-room `409`), FIFO pairing that skips blocked users,
+concurrent joins never double-pairing, post-commit `matchFound` delivery, domino room creation,
+`GET /api/progression/users/{username}` incl. case-insensitive lookup and bidirectional block
+masking, plus the migration column/index/grant/cascade contract. Architecture: unchanged
+module-boundary rules (zero module-to-module references).
